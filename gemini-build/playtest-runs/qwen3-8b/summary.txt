@@ -1,0 +1,14 @@
+=== Local Legends — Local-Model Playtest Summary ===
+Model: qwen3:8b (http://127.0.0.1:11434/v1)
+Model details: 8.2B parameters, Q4_K_M quantization, 4.87 GB on disk (Ollama 0.40.21; capabilities: completion, tools, thinking)
+Command: uv run --no-project --python 3.11 --offline python scripts/playtest_local_model.py --base-url "http://127.0.0.1:11434/v1" --model "qwen3:8b" --timeout 180 --max-tokens 512 --reasoning-effort none --output-dir ".\playtest-runs\qwen3-8b"
+Scenario completed: YES
+LLM turns: 5 (retries used: 0)
+Tool calls: 4 succeeded / 0 failed (malformed: 0, authority/unknown blocked: 0)
+Plain-text-only replies: 1
+Network/protocol errors: 0
+Average HTTP latency: 131312.89 ms (note: qwen4-35b-a3b:latest held 13.6 GB VRAM during run, so qwen3:8b ran on CPU)
+Max combined prompt size: 1842 chars (persona: 1444, snapshot: 396)
+Reasoning chars logged: 0 across all turns (--reasoning-effort none)
+Transcript: playtest-runs/qwen3-8b/transcript.jsonl
+Isolated save dir: playtest-runs/qwen3-8b/isolated_save

@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+
+# Testing / tooling caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local Legends player saves (never commit a real profile)
+profile.json
+profile.json.bak
+*.profile.json
+saves/
+my-test-save/
+isolated_save/
+playtest-runs/*/isolated_save/
+playtest-runs/*/profile.json
+playtest-runs/*/profile.json.bak
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

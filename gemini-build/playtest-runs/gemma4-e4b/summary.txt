@@ -1,0 +1,18 @@
+=== Local Legends — Local-Model Playtest Summary ===
+Model: gemma4:e4b (http://127.0.0.1:11434/v1)
+Model details: gemma4 family, 7.5B parameters (E4B), Q4_K_M quantization, 6.13 GB on disk (Ollama 0.40.21; capabilities: completion, vision, audio, tools, thinking)
+VRAM before run: 0 models loaded in Ollama (api/ps empty)
+Residency during run: 100% GPU VRAM (size == size_vram; context_length: 4096)
+Command: uv run --no-project --python 3.11 --offline python scripts/playtest_local_model.py --base-url "http://127.0.0.1:11434/v1" --model "gemma4:e4b" --timeout 180 --max-tokens 512 --reasoning-effort none --output-dir ".\playtest-runs\gemma4-e4b"
+Setting differences vs Phase C: None (identical scenario, --timeout 180, --max-tokens 512, --reasoning-effort none)
+Scenario completed: YES
+LLM turns: 6 (retries used: 1)
+Tool calls: 4 succeeded / 1 failed (malformed: 1, authority/unknown blocked: 0)
+Plain-text-only replies: 1
+Network/protocol errors: 0
+Average HTTP latency: 637.89 ms
+Max combined prompt size: 1842 chars (persona: 1444, snapshot: 396)
+Reasoning chars logged: 0 across all turns (--reasoning-effort none)
+Self-correction note: Attempt 1 on create_character passed extra key {"skip": true} -> blocked by EXTRA_FIELDS_NOT_ALLOWED -> model self-corrected on attempt 2 (242.7 ms) using concise engine hint and succeeded.
+Transcript: playtest-runs/gemma4-e4b/transcript.jsonl
+Isolated save dir: playtest-runs/gemma4-e4b/isolated_save
