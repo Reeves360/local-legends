@@ -16,7 +16,7 @@ def test_settled_progression_and_party_constants() -> None:
     assert balance.STARTING_CHARACTER_LEVEL == 1
     assert balance.STARTING_CHARACTER_XP == 0
     assert balance.STARTING_UNLOCKED_SLOTS == 1
-    assert balance.CURRENT_SCHEMA_VERSION == 1
+    assert balance.CURRENT_SCHEMA_VERSION == 2
 
 
 def test_provisional_tuning_constants_live_in_balance() -> None:
@@ -102,3 +102,16 @@ def test_provisional_shop_balance_constants_live_in_balance() -> None:
     assert all(price > 0 for price in balance.ITEM_RARITY_PRICES.values())
     assert all(pct >= 0 for pct in balance.ITEM_RARITY_XP_BONUS_PCT.values())
     assert balance.MAX_EQUIPPED_XP_BONUS_PCT == 25
+
+
+def test_provisional_hp_decay_constants_live_in_balance() -> None:
+    assert balance.MAX_CHARACTER_HP == 100
+    assert balance.HP_DECAY_INTERVAL_HOURS == 24
+    assert balance.HP_DECAY_PCT_PER_INTERVAL == 10
+    assert balance.HP_TIRED_THRESHOLD_PCT == 40
+    assert balance.HP_FAINTED_THRESHOLD == 0
+    assert balance.POTION_ITEM_ID == "item_recovery_potion"
+    assert balance.POTION_HEAL_PCT == 40
+    assert balance.POTION_PRICE > 0
+    for key in ("hp", "max_hp", "heal_amount", "last_activity"):
+        assert key in balance.FORBIDDEN_LLM_FIELDS

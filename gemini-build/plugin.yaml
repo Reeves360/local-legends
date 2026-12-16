@@ -1,0 +1,20 @@
+manifest_version: 2
+name: local-legends
+kind: standalone
+version: "0.2.0"
+description: "Guided RPG MUD for Local LLMs — learn local LLMs while you play. The computer is your dungeon."
+license: MIT
+requires_hermes: ">=1.0.0"
+provides_tools:
+  - local_legends_help
+  - local_legends_status
+  - local_legends_sheet
+  - local_legends_party
+  - local_legends_list_quests
+  - local_legends_list_shop
+  - local_legends_create_character
+  - local_legends_switch_character
+  - local_legends_accept_quest
+provides_hooks:
+  - pre_llm_call
+  - transform_llm_output

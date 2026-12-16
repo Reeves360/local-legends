@@ -144,6 +144,12 @@ COMMAND_SPECS: Mapping[str, CommandSpec] = MappingProxyType(
             usage=f"{balance.COMMAND_NAMESPACE} unequip <slot> [--character ID]",
             summary="Unequip an item from a gear slot.",
         ),
+        "heal": CommandSpec(
+            name="heal",
+            action="use_potion",
+            usage=f"{balance.COMMAND_NAMESPACE} heal [character_id]",
+            summary=f"Drink a Recovery Potion (+{balance.POTION_HEAL_PCT}% max HP) on a party member.",
+        ),
         "save": CommandSpec(
             name="save",
             action="save_profile",
@@ -460,6 +466,12 @@ def parse_command(raw_command: str) -> tuple[ParsedCommand | None, ActionResult 
         if len(args) > 1:
             return None, _usage_error("TOO_MANY_ARGUMENTS", "Expected at most one slot name.", spec=spec)
         payload = {"slot": args[0]} if args else {}
+        return ParsedCommand(subcommand=subcmd, action=spec.action, payload=payload), None
+
+    if subcmd == "heal":
+        if len(args) > 1:
+            return None, _usage_error("TOO_MANY_ARGUMENTS", "Expected at most one character_id.", spec=spec)
+        payload = {"character_id": args[0]} if args else {}
         return ParsedCommand(subcommand=subcmd, action=spec.action, payload=payload), None
 
     if subcmd in ("save", "load", "recover"):

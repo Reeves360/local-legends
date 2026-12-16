@@ -26,10 +26,11 @@ from local_legends.engine.models import (
 
 def _sample_profile_dict() -> dict:
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "profile_id": "prof_01JTEST",
         "created_at": "2026-12-10T23:00:00Z",
         "updated_at": "2026-12-10T23:45:00Z",
+        "last_activity": "2026-12-10T23:45:00Z",
         "active_character_id": "char_01JTEST",
         "gold": 1500,
         "lifetime_xp": 500,
@@ -52,6 +53,7 @@ def _sample_profile_dict() -> dict:
                 },
                 "xp": 500,
                 "level": 5,
+                "hp": 100,
                 "equipped": {
                     "weapon": "item_rusty_compiler_staff",
                     "trinket": None,
@@ -116,7 +118,9 @@ def test_profile_full_json_round_trip() -> None:
     raw = _sample_profile_dict()
     profile = Profile.from_dict(raw)
 
-    assert profile.schema_version == 1
+    assert profile.schema_version == 2
+    assert profile.characters[0].hp == balance.MAX_CHARACTER_HP
+    assert profile.last_activity == "2026-12-10T23:45:00Z"
     assert profile.characters[0].character_class == "artificer"
     assert profile.characters[0].appearance.facial_hair is None
     assert profile.to_dict() == raw

@@ -276,6 +276,7 @@ class Character:
     appearance: Appearance = field(default_factory=Appearance)
     xp: int = balance.STARTING_CHARACTER_XP
     level: int = balance.STARTING_CHARACTER_LEVEL
+    hp: int = balance.MAX_CHARACTER_HP
     equipped: EquippedGear = field(default_factory=EquippedGear)
 
     _KEYS: ClassVar[frozenset[str]] = frozenset(
@@ -288,6 +289,7 @@ class Character:
             "appearance",
             "xp",
             "level",
+            "hp",
             "equipped",
             "created_at",
         }
@@ -347,6 +349,12 @@ class Character:
             field_name="character.level",
             minimum=balance.STARTING_CHARACTER_LEVEL,
         )
+        _require_int(
+            self.hp,
+            field_name="character.hp",
+            minimum=balance.HP_FAINTED_THRESHOLD,
+            maximum=balance.MAX_CHARACTER_HP,
+        )
         if not isinstance(self.equipped, EquippedGear):
             raise ModelValidationError(
                 "character.equipped must be an EquippedGear instance.",
@@ -365,6 +373,7 @@ class Character:
             "appearance": self.appearance.to_dict(),
             "xp": self.xp,
             "level": self.level,
+            "hp": self.hp,
             "equipped": self.equipped.to_dict(),
             "created_at": self.created_at,
         }
@@ -383,6 +392,7 @@ class Character:
             appearance=Appearance.from_dict(mapping["appearance"]),
             xp=mapping["xp"],
             level=mapping["level"],
+            hp=mapping["hp"],
             equipped=EquippedGear.from_dict(mapping["equipped"]),
             created_at=mapping["created_at"],
         )
@@ -669,6 +679,7 @@ class Profile:
     profile_id: str
     created_at: str
     updated_at: str
+    last_activity: str | None = None
     schema_version: int = balance.CURRENT_SCHEMA_VERSION
     active_character_id: str | None = None
     gold: int = 0
@@ -687,6 +698,7 @@ class Profile:
             "profile_id",
             "created_at",
             "updated_at",
+            "last_activity",
             "active_character_id",
             "gold",
             "lifetime_xp",
@@ -710,6 +722,9 @@ class Profile:
         )
         _require_iso_timestamp(self.created_at, field_name="profile.created_at")
         _require_iso_timestamp(self.updated_at, field_name="profile.updated_at")
+        if self.last_activity is None:
+            self.last_activity = self.updated_at
+        _require_iso_timestamp(self.last_activity, field_name="profile.last_activity")
         _require_int(self.gold, field_name="profile.gold", minimum=0)
         _require_int(self.lifetime_xp, field_name="profile.lifetime_xp", minimum=0)
         _require_int(
@@ -767,12 +782,27 @@ class Profile:
                     field="profile.active_character_id",
                 )
         else:
-            if self.active_character_id is None or self.active_character_id not in seen_ids:
-                raise ModelValidationError(
-                    "active_character_id must reference an existing character in party.",
-                    code="INVALID_ACTIVE_CHARACTER",
-                    field="profile.active_character_id",
-                )
+            if self.active_character_id is None:
+                if not any(c.hp <= balance.HP_FAINTED_THRESHOLD for c in self.characters):
+                    raise ModelValidationError(
+                        "active_character_id must reference an existing character in party.",
+                        code="INVALID_ACTIVE_CHARACTER",
+                        field="profile.active_character_id",
+                    )
+            else:
+                if self.active_character_id not in seen_ids:
+                    raise ModelValidationError(
+                        "active_character_id must reference an existing character in party.",
+                        code="INVALID_ACTIVE_CHARACTER",
+                        field="profile.active_character_id",
+                    )
+                active_char = next(c for c in self.characters if c.id == self.active_character_id)
+                if active_char.hp <= balance.HP_FAINTED_THRESHOLD:
+                    raise ModelValidationError(
+                        "Fainted character (0 HP) cannot be the active character.",
+                        code="INVALID_ACTIVE_CHARACTER",
+                        field="profile.active_character_id",
+                    )
 
         if not isinstance(self.inventory, list) or not all(
             isinstance(entry, InventoryEntry) for entry in self.inventory
@@ -852,6 +882,7 @@ class Profile:
             "profile_id": self.profile_id,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
+            "last_activity": self.last_activity,
             "active_character_id": self.active_character_id,
             "gold": self.gold,
             "lifetime_xp": self.lifetime_xp,
@@ -918,6 +949,7 @@ class Profile:
             profile_id=mapping["profile_id"],
             created_at=mapping["created_at"],
             updated_at=mapping["updated_at"],
+            last_activity=mapping["last_activity"],
             active_character_id=active_char_id,
             gold=mapping["gold"],
             lifetime_xp=mapping["lifetime_xp"],

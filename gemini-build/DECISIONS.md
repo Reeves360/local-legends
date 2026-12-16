@@ -9,14 +9,14 @@ This log tracks both **Settled Rules** (locked project constraints) and **Propos
 | ID | Topic | Status |
 |---|---|---|
 | ADR-001 | Modular Hexagonal Architecture (Hermes-Independent Core) | Settled + Approved Layout |
-| ADR-002 | Engine Runtime Language (Python 3.11+, Stdlib-First Core) | Working Assumption (`H-01`); `H-02`–`H-10` Unverified |
+| ADR-002 | Engine Runtime Language (Python 3.11+, Stdlib-First Core) | Confirmed (`H-01`: Hermes `1.0.2` uses Python `>=3.11,<3.15`, runs 3.14); `H-02`–`H-10` Answered in `HERMES_API_ANSWERS.md` |
 | ADR-003 | Linear-Step XP Curve (`BASE=100, STEP=10`) & 3 Gold/XP Economy | Provisional Tuning (`3g/XP` Settled) |
 | ADR-004 | Profile-Scoped Story Quests, Repeatable Bounties & Content-Volume Risk | Provisional (Revisit Before Milestone 4) |
-| ADR-005 | Three-Tier Deterministic Quest Verification (No LLM Evidence Submission) | Amended Requirement (`H-08` Open) |
+| ADR-005 | Three-Tier Deterministic Quest Verification (No LLM Evidence Submission) | Settled (`H-08` Verified in `HERMES_API_ANSWERS.md`; Phase B Wiring Pending) |
 | ADR-006 | Zero-Trust LLM Boundary, Namespaced Commands & Modest-Model Resilience | Settled + Amended Design |
 | ADR-007 | External Versioned JSON Save Store with Atomic Writes & Migrations | Settled + Proposed Design |
 | ADR-008 | Party Resource Sharing, Provisional V1 Classes & Gold Sink | Provisional (`engine/balance.py`) |
-| ADR-009 | Provisional `HostAdapter` Contract, Default-Deny Origin Mapping & M9 Phase A/B Split | Phase A Implemented (`H-02`–`H-10` Open for Phase B) |
+| ADR-009 | `HostAdapter` Contract, Default-Deny Origin Mapping & M9 Phase A/A.5/B Wiring | Phase A, A.5 & B Implemented (`validate`/`doctor` Pass; Live Profile Smoke Pending) |
 
 ---
 
@@ -153,7 +153,7 @@ This log tracks both **Settled Rules** (locked project constraints) and **Propos
 
 ## ADR-009: Provisional `HostAdapter` Contract, Default-Deny Origin Mapping & Milestone 9 Phase A/B Split
 
-- **Status:** Milestone 9 Phase A implemented; Milestone 9 Phase B blocked on `HERMES_API_QUESTIONS.md` (`H-02`–`H-10`)
+- **Status:** Milestone 9 Phase A & Phase B complete and live smoke-tested (`SMOKE_TEST.md`)
 - **Context:** We want to prove end-to-end host wiring, LLM tool-surface isolation, auto-save durability, and plugin-update safety before having access to the target PC's Hermes installation — without inventing a single Hermes manifest format, registration hook, tool API, prompt-injection mechanism, or persistent data path.
 - **Decision:**
   - **Split Milestone 9 into Phase A and Phase B:**
@@ -166,8 +166,22 @@ This log tracks both **Settled Rules** (locked project constraints) and **Propos
 
 ---
 
+## ADR-010: Deterministic Party HP Decay, Activity Reset, Recovery Potions & Schema v2 Migration
+
+- **Status:** Settled rules implemented (2026-12-16); numeric HP constants provisional in `engine/balance.py`
+- **Context:** Local Legends rewards regular engagement with the player's local LLM stack while keeping all game state strictly deterministic and outside LLM authority.
+- **Decision:**
+  - **Pure Clock-Injected HP Engine (`engine/health.py`):** Zero wall-clock reads anywhere in `engine/health.py`. Decay is computed strictly from stored `profile.last_activity` + explicitly injected `now` (`datetime` from `clock()`): `-10%` of `MAX_CHARACTER_HP` per full `24h` interval of inactivity across the **entire party** (active and benched). `last_activity` advances by exact full intervals consumed so re-checks are idempotent and partial hours carry forward.
+  - **Whole-Party Reset on Local-LLM Activity:** Any verified local-LLM interaction resets the entire party to `100%` HP via the system-only dispatcher action `record_activity` (`caller_source == "system"`). The adapter triggers `record_activity` on `pre_llm_call` chat turns and on successful progression `/legends` commands; read-only views (`/legends status`, `/legends sheet`, `/legends party`) and `/legends heal` compute decay without auto-resetting so decayed HP bars and partial potion heals remain visible and usable.
+  - **Tired (`<= 40%`) & Fainted (`0 HP`) Guards:** Fainted characters cannot be active (`switch_active_character` -> `CHARACTER_FAINTED`) and cannot earn XP (`_award_quest_reward` -> `NO_ACTIVE_CHARACTER` / `CHARACTER_FAINTED`). When the active character faints, `profile.active_character_id` clears to `None` with an `ACTIVE_CHARACTER_FAINTED` prompt to switch or revive.
+  - **Recovery Potion (`item_recovery_potion`, `+40%` Max HP):** Added as a stackable consumable (`slot="consumable"`, `unique=False`, provisional `150g`, max stack `99`) alongside the unchanged 24 unique gear items. `use_potion` (`/legends heal [character_id]`) is strictly player-caller only; **zero new LLM tools** are exposed (still the exact 9 read-only/conversational tools).
+  - **Schema v2 & Real `v1 -> v2` Migration (`storage/migrations.py`):** Bumped `CURRENT_SCHEMA_VERSION = 2` (`character.hp` + `profile.last_activity`). Registered `migrate_v1_to_v2` on `DEFAULT_MIGRATION_REGISTRY` initializing existing characters to full HP (`100`) and `last_activity = migration_timestamp` (zero retroactive decay on existing saves such as Rowan's).
+- **Provisional Tuning Constants (`engine/balance.py`):** `MAX_CHARACTER_HP = 100`, `HP_DECAY_INTERVAL_HOURS = 24`, `HP_DECAY_PCT_PER_INTERVAL = 10`, `HP_TIRED_THRESHOLD_PCT = 40`, `POTION_HEAL_PCT = 40`, `POTION_PRICE = 150`, `POTION_MAX_STACK = 99`.
+
+---
+
 ## Open Questions Requiring User / Hermes Verification
 
-1. **Hermes Integration (`H-02` through `H-10`):** `H-01` has a working assumption of Python 3.11+ for the engine; `H-02`–`H-10` remain unverified (see `HERMES_API_QUESTIONS.md` and `SPEC.md` §9). Milestone 9 Phase B is blocked until `HERMES_API_QUESTIONS.md` is answered against the real Hermes installation — especially **`H-05`** (persistent data directory), **`H-08`** (proving direct player origin vs. LLM tool calls), and **`H-03`** (namespaced `/legends ...` commands).
-2. **Provisional Playtest Tuning (`engine/balance.py`, `sage/prompt.py`, `hermes_adapter/session.py`):** Live Ollama playtests across two distinct modest model families — `qwen3:8b` (8.2B Q4_K_M, CPU-offloaded, 4/4 tools, 0 retries; `playtest-runs/qwen3-8b/transcript.jsonl`) and `gemma4:e4b` (7.5B Q4_K_M, GPU-resident, 4/4 tools after 1 self-corrected retry, `637.89 ms` avg latency; `playtest-runs/gemma4-e4b/transcript.jsonl`) — both completed cleanly at `1,842` combined prompt chars (`--reasoning-effort none --max-tokens 512`). Provisional XP curve (`XP_BASE`, `XP_STEP`), quest tier rewards, daily bounty cap & UTC calendar-day boundary, shop prices/bonuses (`ITEM_RARITY_PRICES`, `ITEM_RARITY_XP_BONUS_PCT`, `MAX_EQUIPPED_XP_BONUS_PCT`), the 6 proposed classes, and text budgets (`MAX_SNAPSHOT_CHARS = 1200`, `MAX_PERSONA_PROMPT_CHARS = 1800`, `MAX_COMBINED_PROMPT_CHARS = 3000`, `MAX_NARRATION_CHARS = 1200`) remain provisional until broader multi-model (Llama/Mistral/3B–4B) and in-Hermes playtesting.
-3. **Software License (Decided 2026-12-12):** MIT. Free to use, copy, modify, and distribute, including commercially, with copyright notice preserved. See `LICENSE`.
+1. **Hermes Integration (`H-02` through `H-10`) — Phase B Complete, Live Smoke-Tested & `GAP-01` Resolved (`SMOKE_TEST.md`):** All 9 open questions (`H-02`–`H-10`) plus runtime compatibility (`H-01`: Hermes `1.0.2`+ requires Python `>=3.11,<3.15` and runs Python 3.14) were verified in `HERMES_API_ANSWERS.md`. On Windows, Hermes's default active `HERMES_HOME` is `%LOCALAPPDATA%\hermes` (`%LOCALAPPDATA%\hermes`, per `hermes_constants.py:76-80`), not `~/.hermes`. Installing into `%LOCALAPPDATA%\hermes\plugins\local-legends\`, running `hermes plugins validate` (`safe`, exit 0), `hermes plugins doctor --ci` (`9 tool(s), 2 hook(s)`, exit 0), `hermes plugins enable local-legends`, and completing live smoke test steps `a`–`h` (`SMOKE_TEST.md`) all passed. The `transform_llm_output` tool-turn correlation bug (`tools/calls.py:316-324` passes `session_id`/`task_id`, not `turn_id`, to plugin tool handlers while `agent/turn_finalizer.py:562-563` passes both `session_id` and `turn_id`) was fixed in `hermes_adapter/plugin.py` with `session_id` primary correlation, single-use consumption, `pre_llm_call` stale clearing, `turn_id` guard, TTL expiry, and fail-open safety — and live-verified on 2026-12-16 (tool turn appends `[Engine]` footer; immediate same-session non-game turn produces zero footer and zero withholding).
+2. **Provisional Playtest Tuning (`engine/balance.py`, `sage/prompt.py`, `hermes_adapter/session.py`):** Live Ollama playtests across two distinct modest model families — `qwen3:8b` (8.2B Q4_K_M, CPU-offloaded, 4/4 tools, 0 retries; `playtest-runs/qwen3-8b/transcript.jsonl`) and `gemma4:e4b` (7.5B Q4_K_M, GPU-resident, 4/4 tools after 1 self-corrected retry, `637.89 ms` avg latency; `playtest-runs/gemma4-e4b/transcript.jsonl`) — both completed cleanly at `1,842` combined prompt chars (`--reasoning-effort none --max-tokens 512`). Provisional XP curve (`XP_BASE`, `XP_STEP`), quest tier rewards, daily bounty cap & UTC calendar-day boundary, shop prices/bonuses (`ITEM_RARITY_PRICES`, `ITEM_RARITY_XP_BONUS_PCT`, `MAX_EQUIPPED_XP_BONUS_PCT`), HP decay & potion constants (`MAX_CHARACTER_HP`, `HP_DECAY_INTERVAL_HOURS`, `HP_DECAY_PCT_PER_INTERVAL`, `HP_TIRED_THRESHOLD_PCT`, `POTION_HEAL_PCT`, `POTION_PRICE`), the 6 proposed classes, and text budgets (`MAX_SNAPSHOT_CHARS = 1200`, `MAX_PERSONA_PROMPT_CHARS = 1800`, `MAX_COMBINED_PROMPT_CHARS = 3000`, `MAX_NARRATION_CHARS = 1200`) remain provisional until broader multi-model (Llama/Mistral/3B–4B) and extended playtesting.
+3. **Software License (Settled — MIT):** Steven Reeves chose the **MIT License** on 2026-12-12 (`Copyright (c) 2026 Steven Reeves`). `LICENSE`, `pyproject.toml`, `plugin.yaml`, and `README.md` are now synced.

@@ -189,6 +189,16 @@ If a player never switches away from Character #1:
 - Level is always deterministically derived from `character.xp` via `level_for_xp(xp)` (and verified against stored `level` on load).
 - There is no hard cap on individual character level in V1 (levels above 100 continue using `100 + 10 * (L - 1)`), while `unlocked_slots` caps cleanly at `5`.
 
+### 5.5 Party HP Decay, Activity Reset & Recovery Potions (Schema v2)
+- **Per-Character HP:** Every party member has an individual HP bar (`0 .. MAX_CHARACTER_HP`, provisional `100` in `engine/balance.py`), starting at 100% HP.
+- **Whole-Party Inactivity Decay:** Every full `HP_DECAY_INTERVAL_HOURS` (`24h`, provisional) with zero interaction with the local LLM stack reduces **every** party member (both active and benched) by `HP_DECAY_PCT_PER_INTERVAL` (`10%`, provisional) of max HP. After 10 full days (`240h`) with zero interaction, the party reaches `0 HP` (Fainted).
+- **Activity Reset:** **Any** verified interaction with the local LLM stack (chatting via `pre_llm_call`, model/setup progression, quest activity) resets the **entire party** to `100%` HP — no gradual heal rate. Activity timestamps are emitted exclusively by the adapter (`caller_source == "system"`) and computed deterministically from injected clocks (zero wall-clock reads inside `engine/health.py`).
+- **Tired & Fainted States:**
+  - **Tired:** `0 < hp <= 40%` max HP (`HP_TIRED_THRESHOLD_PCT`, provisional) — marked `[TIRED]` in `status`, `sheet`, `party`, and the Sage state snapshot.
+  - **Fainted:** `hp == 0` — marked `[FAINTED]`. Fainted characters **cannot be the active character** and **cannot earn XP**. If the active character faints, `active_character_id` clears to `None` and the engine prompts the player to switch to a conscious party member (`/legends switch <id>`) or revive (`/legends heal <id>` or any local LLM interaction).
+- **Recovery Potion (Only Partial Heal):** `item_recovery_potion` (`150g` provisional, stackable consumable in the Quartermaster shop) restores `+40%` max HP (`POTION_HEAL_PCT`, provisional, capped at `MAX_CHARACTER_HP`) to one party member and can revive a fainted character. Buying and using potions (`/legends heal [character_id]`) are strictly **player-caller only** — never exposed as LLM tools.
+- **Save Migration (`v1 -> v2`):** `CURRENT_SCHEMA_VERSION = 2`. Existing v1 saves migrate automatically on load with a timestamped pre-migration backup: every character defaults to full `MAX_CHARACTER_HP` (`100`) and `profile.last_activity` is initialized to the migration timestamp so existing saves experience **zero retroactive decay**.
+
 ---
 
 ## 6. Quest Structure, Verification & Pacing

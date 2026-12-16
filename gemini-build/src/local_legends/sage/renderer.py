@@ -17,8 +17,9 @@ from datetime import datetime, timezone
 
 from local_legends.engine import balance
 from local_legends.engine.commands import format_help_lines
+from local_legends.engine.health import health_state, hp_pct, is_fainted, is_tired
 from local_legends.engine.items import get_item
-from local_legends.engine.models import ActionResult, Profile
+from local_legends.engine.models import ActionResult, Character, Profile
 from local_legends.engine.party import (
     can_recruit,
     get_active_character,
@@ -61,6 +62,20 @@ def _fmt_int(value: int) -> str:
     return f"{value:,}"
 
 
+def format_hp_bar(character: Character, *, width: int = 10) -> str:
+    """Render a deterministic plain-text HP bar with tired/fainted marker (zero ANSI)."""
+    pct = hp_pct(character)
+    filled = max(0, min(width, (character.hp * width) // balance.MAX_CHARACTER_HP))
+    bar = "#" * filled + "-" * (width - filled)
+    state = health_state(character)
+    tag = ""
+    if state == "fainted":
+        tag = " [FAINTED]"
+    elif state == "tired":
+        tag = " [TIRED]"
+    return f"{character.hp}/{balance.MAX_CHARACTER_HP} HP [{bar}] {pct}%{tag}"
+
+
 def render_status(profile: Profile, *, clock: Clock | None = None) -> str:
     """Render plain-text status summary for the player."""
     p_level = profile_level(profile)
@@ -71,13 +86,35 @@ def render_status(profile: Profile, *, clock: Clock | None = None) -> str:
     active = get_active_character(profile)
 
     if active is None:
+        if not profile.characters:
+            return "\n".join(
+                [
+                    "=== Local Legends — Status ===",
+                    "Adventurer: None created yet",
+                    f"Profile Level: {p_level} | Party Slots: 0/{slots} | Gold: {_fmt_int(profile.gold)}g",
+                    f"Core Quests Completed: {len(profile.completed_quests)}/{len(CORE_QUESTS)} | Daily Bounties Left: {bounties_left}/{balance.MAX_DAILY_BOUNTIES}",
+                    f"Next: Run `{balance.COMMAND_NAMESPACE} create` to create your first adventurer.",
+                ]
+            )
+        fainted_names = ", ".join(c.name for c in profile.characters if is_fainted(c))
+        conscious = [c for c in profile.characters if not is_fainted(c)]
+        next_hint = (
+            f"Run `{balance.COMMAND_NAMESPACE} switch {conscious[0].id}` to switch to a conscious hero, "
+            f"or revive via `{balance.COMMAND_NAMESPACE} heal <character_id>` or any local LLM interaction."
+            if conscious
+            else (
+                f"Revive with a Recovery Potion (`{balance.COMMAND_NAMESPACE} heal {profile.characters[0].id}`) "
+                "or interact with your local LLM to restore the party to 100% HP."
+            )
+        )
         return "\n".join(
             [
                 "=== Local Legends — Status ===",
-                "Adventurer: None created yet",
-                f"Profile Level: {p_level} | Party Slots: 0/{slots} | Gold: {_fmt_int(profile.gold)}g",
+                "Active: NONE (Active adventurer fainted at 0 HP!)",
+                f"Fainted: {fainted_names or 'none'}",
+                f"Profile Level: {p_level} | Party: {len(profile.characters)}/{slots} | Gold: {_fmt_int(profile.gold)}g",
                 f"Core Quests Completed: {len(profile.completed_quests)}/{len(CORE_QUESTS)} | Daily Bounties Left: {bounties_left}/{balance.MAX_DAILY_BOUNTIES}",
-                f"Next: Run `{balance.COMMAND_NAMESPACE} create` to create your first adventurer.",
+                f"Next: {next_hint}",
             ]
         )
 
@@ -90,23 +127,26 @@ def render_status(profile: Profile, *, clock: Clock | None = None) -> str:
         else "All 5 party slots unlocked"
     )
     active_q_count = len(profile.active_quests)
+    fainted_others = [c.name for c in profile.characters if is_fainted(c)]
 
-    return "\n".join(
-        [
-            "=== Local Legends — Status ===",
-            f"Active: {active.name} ({active.ancestry} {active.character_class})",
-            (
-                f"Level: {prog.level} | XP: {_fmt_int(prog.xp_into_level)}/{_fmt_int(prog.xp_for_next)} "
-                f"(Total: {_fmt_int(prog.total_xp)} XP, Gear Bonus: +{bonus_pct}%)"
-            ),
-            f"Profile Level: {p_level} ({unlock_note}) | Party: {len(profile.characters)}/{slots}",
-            f"Gold: {_fmt_int(profile.gold)}g | Lifetime XP: {_fmt_int(profile.lifetime_xp)}",
-            (
-                f"Quests: {active_q_count} active, {len(profile.completed_quests)}/{len(CORE_QUESTS)} core done | "
-                f"Daily Bounties Left: {bounties_left}/{balance.MAX_DAILY_BOUNTIES}"
-            ),
-        ]
-    )
+    lines = [
+        "=== Local Legends — Status ===",
+        f"Active: {active.name} ({active.ancestry} {active.character_class})",
+        f"HP: {format_hp_bar(active)}",
+        (
+            f"Level: {prog.level} | XP: {_fmt_int(prog.xp_into_level)}/{_fmt_int(prog.xp_for_next)} "
+            f"(Total: {_fmt_int(prog.total_xp)} XP, Gear Bonus: +{bonus_pct}%)"
+        ),
+        f"Profile Level: {p_level} ({unlock_note}) | Party: {len(profile.characters)}/{slots}",
+        f"Gold: {_fmt_int(profile.gold)}g | Lifetime XP: {_fmt_int(profile.lifetime_xp)}",
+        (
+            f"Quests: {active_q_count} active, {len(profile.completed_quests)}/{len(CORE_QUESTS)} core done | "
+            f"Daily Bounties Left: {bounties_left}/{balance.MAX_DAILY_BOUNTIES}"
+        ),
+    ]
+    if fainted_others:
+        lines.append(f"Fainted Party Members: {', '.join(fainted_others)}")
+    return "\n".join(lines)
 
 
 def render_sheet(profile: Profile, *, character_id: str | None = None) -> str:
@@ -117,6 +157,13 @@ def render_sheet(profile: Profile, *, character_id: str | None = None) -> str:
         target = next((c for c in profile.characters if c.id == character_id), None)
 
     if target is None:
+        if profile.characters and character_id is None:
+            return (
+                "=== Character Sheet ===\n"
+                "No active character (your active hero fainted at 0 HP). "
+                f"Inspect a member with `{balance.COMMAND_NAMESPACE} sheet <character_id>` "
+                f"or revive via `{balance.COMMAND_NAMESPACE} heal <character_id>`."
+            )
         return (
             "=== Character Sheet ===\n"
             f"No character found. Run `{balance.COMMAND_NAMESPACE} create` to begin."
@@ -125,6 +172,7 @@ def render_sheet(profile: Profile, *, character_id: str | None = None) -> str:
     prog = xp_progress_in_current_level(target.xp)
     bonus_pct = equipped_xp_bonus_pct(profile, character_id=target.id)
     is_active = target.id == profile.active_character_id
+    role_status = "ACTIVE" if is_active else ("FAINTED" if is_fainted(target) else "Reserve")
 
     app_parts: list[str] = []
     for attr in balance.APPEARANCE_FIELDS:
@@ -151,7 +199,8 @@ def render_sheet(profile: Profile, *, character_id: str | None = None) -> str:
     return "\n".join(
         [
             f"=== Character Sheet — {target.name} ===",
-            f"ID: {target.id} | Status: {'ACTIVE' if is_active else 'Reserve'}",
+            f"ID: {target.id} | Status: {role_status}",
+            f"HP: {format_hp_bar(target)}",
             (
                 f"Ancestry: {target.ancestry} | Class: {target.character_class} | "
                 f"Gender: {target.gender or 'Unspecified'}"
@@ -183,10 +232,22 @@ def render_party(profile: Profile) -> str:
         return "\n".join(lines)
 
     for idx, char in enumerate(profile.characters, start=1):
-        marker = "[ACTIVE]" if char.id == profile.active_character_id else "[Reserve]"
+        if char.id == profile.active_character_id:
+            marker = "[ACTIVE]"
+        elif is_fainted(char):
+            marker = "[FAINTED]"
+        else:
+            marker = "[Reserve]"
         lines.append(
             f"{idx}. {marker} {char.name} ({char.id}) — "
-            f"Lv {char.level} {char.ancestry} {char.character_class} ({_fmt_int(char.xp)} XP)"
+            f"Lv {char.level} {char.ancestry} {char.character_class} ({_fmt_int(char.xp)} XP) | "
+            f"{format_hp_bar(char)}"
+        )
+
+    if profile.active_character_id is None:
+        lines.append(
+            f"No active character! Switch to a conscious member (`{balance.COMMAND_NAMESPACE} switch <id>`) "
+            f"or revive (`{balance.COMMAND_NAMESPACE} heal <id>` or any local LLM interaction)."
         )
 
     if can_recruit(profile):
@@ -264,10 +325,21 @@ def render_shop(profile: Profile, *, slot: str | None = None) -> str:
         f"Wallet: {_fmt_int(profile.gold)}g | V1 Shop is buy-only (unique items, one holder at a time).",
     ]
 
+    qty_by_item = {entry.item_id: entry.quantity for entry in profile.inventory}
     for entry in listings:
         item = entry.item
         flags: list[str] = []
-        if entry.owned:
+        if item.consumable:
+            qty = qty_by_item.get(item.id, 0)
+            if qty > 0:
+                flags.append(f"OWNED:x{qty}")
+            if entry.can_buy:
+                flags.append("AFFORDABLE")
+            elif not entry.affordable:
+                flags.append("NEED_GOLD")
+            else:
+                flags.append("MAX_STACK")
+        elif entry.owned:
             flags.append("OWNED")
             if entry.equipped_by_character_id is not None:
                 holder = char_names.get(
@@ -284,9 +356,14 @@ def render_shop(profile: Profile, *, slot: str | None = None) -> str:
                     flags.append("NEED_GOLD")
 
         flag_str = " ".join(f"[{f}]" for f in flags)
-        bonus_str = f"+{item.xp_bonus_pct}% XP" if item.xp_bonus_pct > 0 else "cosmetic"
+        if item.consumable:
+            effect_str = f"+{balance.POTION_HEAL_PCT}% max HP"
+        elif item.xp_bonus_pct > 0:
+            effect_str = f"+{item.xp_bonus_pct}% XP"
+        else:
+            effect_str = "cosmetic"
         lines.append(
-            f"  - {item.id} | {item.name} ({item.slot}, {item.rarity}, {bonus_str}) — "
+            f"  - {item.id} | {item.name} ({item.slot}, {item.rarity}, {effect_str}) — "
             f"{_fmt_int(item.price)}g {flag_str}"
         )
 
@@ -302,16 +379,64 @@ def render_help() -> str:
     return "\n".join(lines)
 
 
+def _hp_event_notes(result: ActionResult) -> list[str]:
+    """Extract concise `[Engine]` HP decay/faint/reset notes from `result.events`."""
+    notes: list[str] = []
+    for ev in result.events:
+        if ev.event_type == "PARTY_HP_DECAYED":
+            decay_pct = ev.data.get("decay_pct")
+            hours = ev.data.get("hours_inactive")
+            if isinstance(decay_pct, int) and isinstance(hours, int):
+                notes.append(f"Party HP -{decay_pct}% (no interaction for {hours}h)")
+            else:
+                notes.append(ev.message)
+        elif ev.event_type == "ACTIVE_CHARACTER_FAINTED":
+            cname = ev.data.get("character_name") or "Active character"
+            notes.append(f"{cname} fainted (0 HP) — switch or revive!")
+        elif ev.event_type == "PARTY_HP_RESET":
+            notes.append("Party HP restored to 100% (activity recorded)")
+    return notes
+
+
+def _attach_hp_notes(footer: str, result: ActionResult) -> str:
+    notes = _hp_event_notes(result)
+    if not notes:
+        return footer
+    extra = " | ".join(n for n in notes if n not in footer)
+    if not extra:
+        return footer
+    return f"{footer} | {extra}"
+
+
 def render_engine_footer(
     result: ActionResult,
     profile: Profile | None = None,
 ) -> str:
     """Render authoritative `[Engine]` footer strictly from engine `ActionResult` data."""
     if not result.ok:
-        return f"[Engine] Blocked ({result.code}): {result.message}"
+        return _attach_hp_notes(f"[Engine] Blocked ({result.code}): {result.message}", result)
 
     data = result.data
     parts: list[str] = []
+
+    if result.code == "POTION_USED":
+        cname = data.get("character_name", "Adventurer")
+        heal = int(data.get("heal_amount", 0))
+        old_hp = int(data.get("old_hp", 0))
+        new_hp = int(data.get("new_hp", 0))
+        max_hp = int(data.get("max_hp", balance.MAX_CHARACTER_HP))
+        rem = int(data.get("remaining_potions", 0))
+        parts.append(f"Healed {cname} +{heal} HP ({old_hp}->{new_hp}/{max_hp})")
+        if data.get("revived"):
+            parts.append("REVIVED!")
+        parts.append(f"Potions left: {rem}")
+        return _attach_hp_notes("[Engine] " + " | ".join(parts), result)
+
+    if result.code in ("PARTY_HP_DECAYED", "ACTIVITY_RECORDED"):
+        notes = _hp_event_notes(result)
+        if notes:
+            return "[Engine] " + " | ".join(notes)
+        return f"[Engine] {result.code}: {result.message}"
 
     if result.code in ("QUEST_COMPLETED", "BOUNTY_COMPLETED", "REWARD_AWARDED"):
         base_xp = data.get("base_xp")
@@ -352,25 +477,25 @@ def render_engine_footer(
             if ev.event_type == "PARTY_SLOT_UNLOCKED":
                 parts.append(f"Slot {ev.data['slot_number']} UNLOCKED!")
 
-        return "[Engine] " + " | ".join(parts)
+        return _attach_hp_notes("[Engine] " + " | ".join(parts), result)
 
     if result.code == "ITEM_PURCHASED":
         parts.append(f"Bought {data.get('item_name', data.get('item_id'))}")
         parts.append(f"-{_fmt_int(int(data.get('price_paid', 0)))}g")
         parts.append(f"Wallet: {_fmt_int(int(data.get('gold_remaining', 0)))}g")
-        return "[Engine] " + " | ".join(parts)
+        return _attach_hp_notes("[Engine] " + " | ".join(parts), result)
 
     if result.code in ("ITEM_EQUIPPED", "ALREADY_EQUIPPED"):
         parts.append(
             f"Equipped {data.get('item_name', data.get('item_id'))} ({data.get('slot')})"
         )
         parts.append(f"Gear XP Bonus: +{int(data.get('equipped_xp_bonus_pct', 0))}%")
-        return "[Engine] " + " | ".join(parts)
+        return _attach_hp_notes("[Engine] " + " | ".join(parts), result)
 
     if result.code == "ITEM_UNEQUIPPED":
         parts.append(f"Unequipped {data.get('slot')} ({data.get('removed_item_id')})")
         parts.append(f"Gear XP Bonus: +{int(data.get('equipped_xp_bonus_pct', 0))}%")
-        return "[Engine] " + " | ".join(parts)
+        return _attach_hp_notes("[Engine] " + " | ".join(parts), result)
 
     if result.code == "CHARACTER_ADDED":
         parts.append(f"Recruited {data.get('character_name')} (Lv 1)")
@@ -378,26 +503,40 @@ def render_engine_footer(
             f"Party {data.get('party_size')}/{data.get('unlocked_slots')} | "
             f"Profile Lv {data.get('profile_level')}"
         )
-        return "[Engine] " + " | ".join(parts)
+        return _attach_hp_notes("[Engine] " + " | ".join(parts), result)
 
     if result.code in ("ACTIVE_CHARACTER_SWITCHED", "ALREADY_ACTIVE"):
-        return f"[Engine] Active character: {data.get('active_character_name')}"
+        return _attach_hp_notes(
+            f"[Engine] Active character: {data.get('active_character_name')}", result
+        )
 
     if result.code == "QUEST_ACCEPTED":
-        return f"[Engine] Accepted quest: {data.get('title')} ({data.get('quest_id')})"
+        return _attach_hp_notes(
+            f"[Engine] Accepted quest: {data.get('title')} ({data.get('quest_id')})", result
+        )
 
     if result.code in ("SAVED", "LOADED", "MIGRATED_AND_LOADED", "RECOVERED_FROM_BACKUP"):
-        return f"[Engine] {result.code}: {result.message}"
+        return _attach_hp_notes(f"[Engine] {result.code}: {result.message}", result)
 
     if profile is not None:
-        return f"[Engine] {result.code}: {result.message} | Profile Lv {profile_level(profile)}"
-    return f"[Engine] {result.code}: {result.message}"
+        return _attach_hp_notes(
+            f"[Engine] {result.code}: {result.message} | Profile Lv {profile_level(profile)}",
+            result,
+        )
+    return _attach_hp_notes(f"[Engine] {result.code}: {result.message}", result)
 
 
 def _suggest_next_command(profile: Profile, result: ActionResult) -> str:
     if not profile.characters:
         return f"{balance.COMMAND_NAMESPACE} create --randomize"
+    if profile.active_character_id is None:
+        conscious = [c for c in profile.characters if not is_fainted(c)]
+        if conscious:
+            return f"{balance.COMMAND_NAMESPACE} switch {conscious[0].id}"
+        return f"{balance.COMMAND_NAMESPACE} heal {profile.characters[0].id}"
     if result.code == "ITEM_PURCHASED" and result.data.get("item_id"):
+        if result.data.get("consumable"):
+            return f"{balance.COMMAND_NAMESPACE} heal"
         return f"{balance.COMMAND_NAMESPACE} equip {result.data['item_id']}"
     if can_recruit(profile):
         return f"{balance.COMMAND_NAMESPACE} create"
@@ -416,11 +555,16 @@ def _compact_status_line(profile: Profile) -> str:
     p_level = profile_level(profile)
     slots = unlocked_slots_for_profile(profile)
     if active is None:
+        if profile.characters:
+            return (
+                f"Status: No active hero (fainted) | Gold: {_fmt_int(profile.gold)}g | "
+                f"Profile Lv {p_level} ({len(profile.characters)}/{slots} party)"
+            )
         return f"Status: No character yet | Profile Lv {p_level} | Gold: {_fmt_int(profile.gold)}g"
     prog = xp_progress_in_current_level(active.xp)
     return (
         f"Status: {active.name} Lv {prog.level} "
-        f"({_fmt_int(prog.xp_into_level)}/{_fmt_int(prog.xp_for_next)} XP) | "
+        f"({_fmt_int(prog.xp_into_level)}/{_fmt_int(prog.xp_for_next)} XP, {hp_pct(active)}% HP) | "
         f"Gold: {_fmt_int(profile.gold)}g | "
         f"Profile Lv {p_level} ({len(profile.characters)}/{slots} party)"
     )
@@ -433,21 +577,24 @@ def render_fallback_response(
     clock: Clock | None = None,
 ) -> str:
     """Render a complete, friendly, self-contained response without any LLM narration."""
-    # Direct rich views for read-only actions.
+    # Direct rich views for read-only actions (with [Engine] HP decay/reset notice if any).
+    hp_notes = _hp_event_notes(result)
+    hp_footer = f"\n\n[Engine] {' | '.join(hp_notes)}" if hp_notes else ""
+
     if result.ok and result.code == "HELP":
-        return render_help()
+        return render_help() + hp_footer
     if result.ok and result.code == "STATUS":
-        return render_status(profile, clock=clock)
+        return render_status(profile, clock=clock) + hp_footer
     if result.ok and result.code == "SHEET":
         char_data = result.data.get("character")
         cid = char_data.get("id") if isinstance(char_data, dict) else None
-        return render_sheet(profile, character_id=cid)
+        return render_sheet(profile, character_id=cid) + hp_footer
     if result.ok and result.code == "PARTY":
-        return render_party(profile)
+        return render_party(profile) + hp_footer
     if result.ok and result.code == "QUESTS_LIST":
-        return render_quests(profile, track=result.data.get("track"), clock=clock)
+        return render_quests(profile, track=result.data.get("track"), clock=clock) + hp_footer
     if result.ok and result.code == "SHOP_LIST":
-        return render_shop(profile, slot=result.data.get("slot"))
+        return render_shop(profile, slot=result.data.get("slot")) + hp_footer
 
     # State-changing or error responses: what happened + [Engine] footer + status + next command.
     headline = result.message if result.ok else f"Could not complete that action: {result.message}"
@@ -467,6 +614,7 @@ def render_fallback_response(
 
 __all__ = [
     "Clock",
+    "format_hp_bar",
     "render_engine_footer",
     "render_fallback_response",
     "render_help",

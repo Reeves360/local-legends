@@ -3,21 +3,23 @@
 Each migration step transforms a plain dict from `version -> version + 1`
 without mutating its input or performing any filesystem I/O.
 
-The default production registry starts empty for V1 (`CURRENT_SCHEMA_VERSION = 1`).
-Do not invent a real v2 schema until an actual schema change is needed; synthetic
-migrations in tests verify the full pipeline.
+Production migrations registered on `DEFAULT_MIGRATION_REGISTRY`:
+- `v1 -> v2`: adds per-character `hp` (defaulting to full `balance.MAX_CHARACTER_HP`)
+  and profile `last_activity` (set to the migration timestamp so existing saves
+  never suffer retroactive decay).
 """
 
 from __future__ import annotations
 
 import copy
+import inspect
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from local_legends.engine import balance
 
-MigrationStep = Callable[[dict[str, Any]], dict[str, Any]]
+MigrationStep = Callable[..., dict[str, Any]]
 
 
 class MigrationError(Exception):
@@ -81,6 +83,7 @@ class MigrationRegistry:
         raw_data: Mapping[str, Any],
         *,
         target_version: int = balance.CURRENT_SCHEMA_VERSION,
+        migration_timestamp: str | None = None,
     ) -> MigrationOutcome:
         """Run sequential pure migrations from `raw_data['schema_version']` to `target_version`."""
         if not isinstance(raw_data, Mapping):
@@ -120,7 +123,11 @@ class MigrationRegistry:
             next_version = version + 1
             step_input = copy.deepcopy(current)
             try:
-                migrated = step_fn(step_input)
+                sig = inspect.signature(step_fn)
+                if "migration_timestamp" in sig.parameters:
+                    migrated = step_fn(step_input, migration_timestamp=migration_timestamp)
+                else:
+                    migrated = step_fn(step_input)
             except Exception as exc:
                 raise MigrationError(
                     "MIGRATION_STEP_FAILED",
@@ -155,7 +162,35 @@ class MigrationRegistry:
         )
 
 
+def migrate_v1_to_v2(
+    data: dict[str, Any],
+    *,
+    migration_timestamp: str | None = None,
+) -> dict[str, Any]:
+    """Migrate a v1 save dict to v2 (HP Decay System).
+
+    - Initializes every character's `hp` to full `balance.MAX_CHARACTER_HP` (100).
+    - Sets `profile.last_activity` to `migration_timestamp` (falling back to
+      `updated_at` / `created_at` only if no migration timestamp was supplied),
+      preventing any retroactive inactivity decay on existing saves.
+    - Bumps `schema_version` to 2.
+    """
+    characters = data.get("characters")
+    if isinstance(characters, list):
+        for char in characters:
+            if isinstance(char, dict) and "hp" not in char:
+                char["hp"] = balance.MAX_CHARACTER_HP
+
+    if "last_activity" not in data or data["last_activity"] is None:
+        fallback_ts = data.get("updated_at") or data.get("created_at")
+        data["last_activity"] = migration_timestamp or fallback_ts
+
+    data["schema_version"] = 2
+    return data
+
+
 DEFAULT_MIGRATION_REGISTRY = MigrationRegistry()
+DEFAULT_MIGRATION_REGISTRY.register(1, 2, migrate_v1_to_v2)
 
 
 __all__ = [
@@ -164,5 +199,6 @@ __all__ = [
     "MigrationOutcome",
     "MigrationRegistry",
     "MigrationStep",
+    "migrate_v1_to_v2",
     "validate_schema_version",
 ]

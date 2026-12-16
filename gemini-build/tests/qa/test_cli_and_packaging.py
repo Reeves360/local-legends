@@ -148,7 +148,7 @@ def test_pyproject_metadata_is_valid_and_version_matches_package() -> None:
     assert local_legends.__version__ == project["version"]
     assert project["requires-python"] == ">=3.11"
     assert project["dependencies"] == []
-    # Licensed under MIT; metadata and LICENSE file must agree.
+    # MIT license chosen by Steven Reeves (2026-12-12).
     assert project["license"] == {"text": "MIT"}
     license_text = (REPO_ROOT / "LICENSE").read_text(encoding="utf-8")
     assert "MIT License" in license_text

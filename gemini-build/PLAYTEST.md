@@ -21,31 +21,28 @@ This guide explains how to run the opt-in playtest harness ([`scripts/playtest_l
 
 ## 2. Example Commands (Windows PowerShell)
 
-### Option A — Running Against Ollama (`qwen3:8b`, `gemma4:e4b`, `qwen2.5:7b`, or `llama3.1:8b`)
+### Option A — Running Against Ollama (`qwen2.5:7b` or `llama3.1:8b`)
 
-First ensure Ollama is running and your chosen model is already installed (`ollama list`).
+First ensure Ollama is running and the model is pulled:
+```powershell
+ollama pull qwen2.5:7b
+```
 
-Run the scripted playtest harness (CLI flags — verified commands used with `qwen3:8b` and `gemma4:e4b` on Windows PowerShell):
+Run the scripted playtest harness (CLI flags):
 ```powershell
 python scripts/playtest_local_model.py `
   --base-url "http://127.0.0.1:11434/v1" `
-  --model "gemma4:e4b" `
-  --timeout 180 `
-  --max-tokens 512 `
-  --reasoning-effort none `
-  --output-dir ".\playtest-runs\gemma4-e4b"
+  --model "qwen2.5:7b" `
+  --timeout 90 `
+  --output-dir ".\playtest-runs\ollama-qwen2.5-7b"
 ```
-
-> **Thinking-model tip (`qwen3:8b`, `gemma4:e4b`, etc.):** Models with default `thinking` enabled can spend thousands of hidden reasoning tokens before emitting a short tool call (especially on CPU or when another model occupies VRAM). Pass `--reasoning-effort none` (or `low`) and `--max-tokens 512` to keep turns bounded cleanly without changing any game rules.
 
 Or using environment variables:
 ```powershell
-$env:LOCAL_LEGENDS_LLM_BASE_URL         = "http://127.0.0.1:11434/v1"
-$env:LOCAL_LEGENDS_LLM_MODEL            = "qwen3:8b"
-$env:LOCAL_LEGENDS_LLM_TIMEOUT          = "180"
-$env:LOCAL_LEGENDS_LLM_MAX_TOKENS       = "512"
-$env:LOCAL_LEGENDS_LLM_REASONING_EFFORT = "none"
-$env:LOCAL_LEGENDS_PLAYTEST_OUT         = ".\playtest-runs\qwen3-8b"
+$env:LOCAL_LEGENDS_LLM_BASE_URL = "http://127.0.0.1:11434/v1"
+$env:LOCAL_LEGENDS_LLM_MODEL    = "llama3.1:8b"
+$env:LOCAL_LEGENDS_LLM_TIMEOUT  = "90"
+$env:LOCAL_LEGENDS_PLAYTEST_OUT = ".\playtest-runs\ollama-llama3.1-8b"
 python scripts/playtest_local_model.py
 ```
 
@@ -63,7 +60,7 @@ python scripts/playtest_local_model.py `
   --output-dir ".\playtest-runs\lmstudio-qwen2.5-7b"
 ```
 
-> **Tip for CPU-only or VRAM-constrained machines:** If another model is pinned in VRAM (`ollama ps`), Ollama falls back to CPU offloading and prompt evaluation (`~1,300` tokens) can take `45`–`180s` per turn. Increase `--timeout` to `180`+ seconds and use `--reasoning-effort none` on thinking models. Note that re-running into the same `--output-dir` (without `--save-dir`) automatically resets `<output-dir>/isolated_save` so every run starts from clean onboarding.
+> **Tip for CPU-only machines:** Increase `--timeout` to `120`–`180` seconds so the first prompt-eval turn does not time out while loading weights into RAM.
 
 ---
 

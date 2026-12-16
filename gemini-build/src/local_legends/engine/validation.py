@@ -56,6 +56,8 @@ ACTION_SCHEMAS: Final[Mapping[str, tuple[frozenset[str], frozenset[str]]]] = {
     "buy_item": (frozenset({"item_id"}), frozenset()),
     "equip_item": (frozenset({"item_id"}), frozenset({"character_id"})),
     "unequip_slot": (frozenset({"slot"}), frozenset({"character_id"})),
+    "use_potion": (frozenset(), frozenset({"item_id", "character_id"})),
+    "record_activity": (frozenset({"timestamp"}), frozenset()),
     "save_profile": (frozenset(), frozenset({"save_dir"})),
     "load_profile": (frozenset(), frozenset({"save_dir"})),
     "recover_backup": (frozenset(), frozenset({"save_dir"})),
@@ -268,11 +270,11 @@ def _validate_action_fields(action: str, payload: Mapping[str, Any]) -> Validati
             err = _check_string(payload["slot"], field="slot", max_len=32)
             if err is not None:
                 return err
-            if payload["slot"] not in balance.EQUIPMENT_SLOTS:
+            if payload["slot"] not in balance.SHOP_SLOTS:
                 return ValidationFailure(
                     code="INVALID_SLOT",
                     message=f"Invalid slot {payload['slot']!r}.",
-                    hint="Valid slots: " + ", ".join(balance.EQUIPMENT_SLOTS) + ".",
+                    hint="Valid slots: " + ", ".join(balance.SHOP_SLOTS) + ".",
                 )
         return None
 
@@ -340,6 +342,18 @@ def _validate_action_fields(action: str, payload: Mapping[str, Any]) -> Validati
         if "character_id" in payload:
             return _check_string(payload["character_id"], field="character_id", allow_none=True)
         return None
+
+    if action == "use_potion":
+        if "item_id" in payload and payload["item_id"] is not None:
+            err = _check_string(payload["item_id"], field="item_id")
+            if err is not None:
+                return err
+        if "character_id" in payload:
+            return _check_string(payload["character_id"], field="character_id", allow_none=True)
+        return None
+
+    if action == "record_activity":
+        return _check_string(payload["timestamp"], field="timestamp", min_len=10, max_len=64)
 
     if action in ("save_profile", "load_profile", "recover_backup"):
         if "save_dir" in payload:

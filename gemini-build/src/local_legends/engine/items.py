@@ -30,15 +30,21 @@ class ItemDefinition:
     required_quests: tuple[str, ...] = ()
     min_profile_level: int = 1
     unique: bool = True
+    consumable: bool = False
+    custom_price: int | None = None
 
     @property
     def price(self) -> int:
-        """Resolve gold price strictly from `balance.ITEM_RARITY_PRICES`."""
+        """Resolve gold price strictly from `balance.py`."""
+        if self.custom_price is not None:
+            return self.custom_price
         return balance.ITEM_RARITY_PRICES[self.rarity]
 
     @property
     def xp_bonus_pct(self) -> int:
         """Resolve XP bonus percentage strictly from `balance.ITEM_RARITY_XP_BONUS_PCT`."""
+        if self.consumable:
+            return 0
         return balance.ITEM_RARITY_XP_BONUS_PCT[self.rarity]
 
 
@@ -251,6 +257,20 @@ ITEM_CATALOG: tuple[ItemDefinition, ...] = (
         rarity="mythic",
         required_quests=("models_task_routing_matrix", "plugins_connect_local_editor"),
         min_profile_level=60,
+    ),
+    # --- Consumables (1) ---
+    ItemDefinition(
+        id=balance.POTION_ITEM_ID,
+        name="Recovery Potion",
+        description=(
+            f"Restores +{balance.POTION_HEAL_PCT}% max HP to one party member "
+            "(can revive a fainted adventurer). Stackable consumable."
+        ),
+        slot=balance.CONSUMABLE_SLOT,
+        rarity="common",
+        unique=False,
+        consumable=True,
+        custom_price=balance.POTION_PRICE,
     ),
 )
 

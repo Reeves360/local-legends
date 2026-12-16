@@ -31,7 +31,15 @@ from local_legends.engine.character import (
     build_character,
     randomize_character,
 )
-from local_legends.engine.models import ActionResult, ModelValidationError, Profile
+from local_legends.engine.health import (
+    apply_hp_decay,
+    health_state,
+    hp_pct,
+    is_fainted,
+    is_tired,
+    record_activity,
+)
+from local_legends.engine.models import ActionResult, EngineEvent, ModelValidationError, Profile
 from local_legends.engine.party import (
     add_character,
     can_recruit,
@@ -49,7 +57,13 @@ from local_legends.engine.quests import (
     complete_quest,
     get_available_quests,
 )
-from local_legends.engine.shop import buy_item, equip_item, list_shop, unequip_slot
+from local_legends.engine.shop import (
+    buy_item,
+    equip_item,
+    list_shop,
+    unequip_slot,
+    use_potion,
+)
 from local_legends.engine.validation import (
     ALLOWED_ACTIONS,
     validate_action_payload,
@@ -84,6 +98,9 @@ ACTION_ALLOWED_CALLERS: Final[Mapping[str, frozenset[str]]] = {
     "buy_item": frozenset({"player"}),
     "equip_item": frozenset({"player"}),
     "unequip_slot": frozenset({"player"}),
+    "use_potion": frozenset({"player"}),
+    # System-only activity tracking (adapter hooks / command boundary only)
+    "record_activity": frozenset({"system"}),
     # Persistence actions
     "save_profile": frozenset({"player", "system"}),
     "load_profile": frozenset({"player", "system"}),
@@ -99,8 +116,28 @@ _MUTATING_ACTIONS: Final[frozenset[str]] = frozenset(
         "buy_item",
         "equip_item",
         "unequip_slot",
+        "use_potion",
+        "record_activity",
         "load_profile",
         "recover_backup",
+    }
+)
+
+_DECAY_CHECK_ACTIONS: Final[frozenset[str]] = frozenset(
+    {
+        "status",
+        "sheet",
+        "party",
+        "list_quests",
+        "list_shop",
+        "create_character",
+        "switch_character",
+        "accept_quest",
+        "complete_quest",
+        "buy_item",
+        "equip_item",
+        "unequip_slot",
+        "use_potion",
     }
 )
 
@@ -130,6 +167,7 @@ def _replace_profile_in_place(target: Profile, source: Profile) -> None:
     target.profile_id = source.profile_id
     target.created_at = source.created_at
     target.updated_at = source.updated_at
+    target.last_activity = source.last_activity
     target.active_character_id = source.active_character_id
     target.gold = source.gold
     target.lifetime_xp = source.lifetime_xp
@@ -230,32 +268,65 @@ def _handle_status(profile: Profile) -> ActionResult:
     active = get_active_character(profile)
     p_level = profile_level(profile)
     slots = unlocked_slots_for_profile(profile)
+    fainted_ids = [c.id for c in profile.characters if is_fainted(c)]
+    tired_ids = [c.id for c in profile.characters if is_tired(c)]
     if active is None:
+        if not profile.characters:
+            return ActionResult(
+                ok=True,
+                code="STATUS",
+                message=(
+                    f"No character created yet. Run '{balance.COMMAND_NAMESPACE} create' to begin."
+                ),
+                data={
+                    "has_character": False,
+                    "gold": profile.gold,
+                    "lifetime_xp": profile.lifetime_xp,
+                    "profile_level": p_level,
+                    "party_size": 0,
+                    "unlocked_slots": slots,
+                    "active_quests": [q.quest_id for q in profile.active_quests],
+                    "completed_quest_count": len(profile.completed_quests),
+                    "fainted_character_ids": [],
+                    "tired_character_ids": [],
+                },
+            )
         return ActionResult(
             ok=True,
             code="STATUS",
             message=(
-                f"No character created yet. Run '{balance.COMMAND_NAMESPACE} create' to begin."
+                "No active character (your active hero fainted at 0 HP). "
+                f"Switch to a conscious hero (`{balance.COMMAND_NAMESPACE} switch <id>`) "
+                f"or revive (`{balance.COMMAND_NAMESPACE} heal <id>` or any local LLM interaction)."
             ),
             data={
-                "has_character": False,
+                "has_character": True,
+                "active_character_id": None,
+                "active_character_name": None,
                 "gold": profile.gold,
                 "lifetime_xp": profile.lifetime_xp,
                 "profile_level": p_level,
-                "party_size": 0,
+                "party_size": len(profile.characters),
                 "unlocked_slots": slots,
+                "can_recruit": can_recruit(profile),
                 "active_quests": [q.quest_id for q in profile.active_quests],
                 "completed_quest_count": len(profile.completed_quests),
+                "fainted_character_ids": fainted_ids,
+                "tired_character_ids": tired_ids,
             },
         )
     progress = xp_progress_in_current_level(active.xp)
     bonus_pct = equipped_xp_bonus_pct(profile, character_id=active.id)
+    active_hp_pct = hp_pct(active)
+    active_health = health_state(active)
     return ActionResult(
         ok=True,
         code="STATUS",
         message=(
             f"{active.name} ({active.ancestry} {active.character_class}) Lv {progress.level} "
-            f"({progress.xp_into_level}/{progress.xp_for_next} XP) | Gold: {profile.gold}g | "
+            f"({progress.xp_into_level}/{progress.xp_for_next} XP) | "
+            f"HP: {active.hp}/{balance.MAX_CHARACTER_HP} ({active_hp_pct}%"
+            f"{', TIRED' if active_health == 'tired' else ''}) | Gold: {profile.gold}g | "
             f"Profile Lv {p_level} ({len(profile.characters)}/{slots} party)"
         ),
         data={
@@ -264,6 +335,10 @@ def _handle_status(profile: Profile) -> ActionResult:
             "active_character_name": active.name,
             "character_level": progress.level,
             "character_xp": active.xp,
+            "character_hp": active.hp,
+            "character_max_hp": balance.MAX_CHARACTER_HP,
+            "character_hp_pct": active_hp_pct,
+            "character_health_state": active_health,
             "xp_into_level": progress.xp_into_level,
             "xp_for_next": progress.xp_for_next,
             "xp_remaining": progress.xp_remaining,
@@ -276,6 +351,8 @@ def _handle_status(profile: Profile) -> ActionResult:
             "can_recruit": can_recruit(profile),
             "active_quests": [q.quest_id for q in profile.active_quests],
             "completed_quest_count": len(profile.completed_quests),
+            "fainted_character_ids": fainted_ids,
+            "tired_character_ids": tired_ids,
         },
     )
 
@@ -285,6 +362,17 @@ def _handle_sheet(profile: Profile, payload: Mapping[str, Any]) -> ActionResult:
     if char_id is None:
         target = get_active_character(profile)
         if target is None:
+            if profile.characters:
+                return ActionResult(
+                    ok=False,
+                    code="NO_ACTIVE_CHARACTER",
+                    message=(
+                        "No active character (your active hero may have fainted). "
+                        f"Specify an ID (`{balance.COMMAND_NAMESPACE} sheet <character_id>`) "
+                        f"or revive/switch first."
+                    ),
+                    data={"valid_character_ids": [c.id for c in profile.characters]},
+                )
             return ActionResult(
                 ok=False,
                 code="NO_ACTIVE_CHARACTER",
@@ -307,6 +395,10 @@ def _handle_sheet(profile: Profile, payload: Mapping[str, Any]) -> ActionResult:
         message=f"Character sheet for {target.name} (Lv {progress.level}).",
         data={
             "character": target.to_dict(),
+            "hp": target.hp,
+            "max_hp": balance.MAX_CHARACTER_HP,
+            "hp_pct": hp_pct(target),
+            "health_state": health_state(target),
             "xp_into_level": progress.xp_into_level,
             "xp_for_next": progress.xp_for_next,
             "xp_remaining": progress.xp_remaining,
@@ -326,6 +418,10 @@ def _handle_party(profile: Profile) -> ActionResult:
             "ancestry": c.ancestry,
             "level": c.level,
             "xp": c.xp,
+            "hp": c.hp,
+            "max_hp": balance.MAX_CHARACTER_HP,
+            "hp_pct": hp_pct(c),
+            "health_state": health_state(c),
             "is_active": c.id == profile.active_character_id,
         }
         for c in profile.characters
@@ -505,6 +601,21 @@ def _execute_validated_action(
             character_id=payload.get("character_id"),
             clock=clock,
         )
+    if action == "use_potion":
+        item_id = payload.get("item_id") or balance.POTION_ITEM_ID
+        return use_potion(
+            profile,
+            item_id=item_id,
+            character_id=payload.get("character_id"),
+            caller_source=caller_source,
+            clock=clock,
+        )
+    if action == "record_activity":
+        return record_activity(
+            profile,
+            timestamp=payload["timestamp"],
+            caller_source=caller_source,
+        )
 
     effective_save_dir = payload.get("save_dir") if payload.get("save_dir") is not None else save_dir
 
@@ -530,16 +641,25 @@ def _execute_validated_action(
                 data={"path": str(load_res.path) if load_res.path is not None else None},
             )
         _replace_profile_in_place(profile, load_res.profile)
+        decay_events: tuple[EngineEvent, ...] = ()
+        decay_applied = False
+        if clock is not None and profile.characters:
+            decay_res = apply_hp_decay(profile, now=clock())
+            if decay_res.ok:
+                decay_events = decay_res.events
+                decay_applied = bool(decay_res.data.get("changed", False))
         return ActionResult(
             ok=True,
             code=load_res.code,
             message=load_res.message,
+            events=decay_events,
             data={
                 "path": str(load_res.path) if load_res.path is not None else None,
                 "migrated_from": load_res.migrated_from,
                 "reconciliations": list(load_res.reconciliations),
                 "profile_id": profile.profile_id,
                 "profile_level": profile_level(profile),
+                "decay_applied": decay_applied,
             },
         )
 
@@ -625,6 +745,12 @@ def dispatch(
         return auth_err
 
     # 4. Execute with transactional deep-copy rollback for all mutating actions.
+    pre_decay_events: tuple[EngineEvent, ...] = ()
+    if clock is not None and action in _DECAY_CHECK_ACTIONS and profile.characters:
+        decay_check = apply_hp_decay(profile, now=clock())
+        if decay_check.ok and decay_check.events:
+            pre_decay_events = decay_check.events
+
     snapshot = _snapshot_profile(profile) if action in _MUTATING_ACTIONS else None
     try:
         result = _execute_validated_action(
@@ -647,6 +773,15 @@ def dispatch(
 
     if not result.ok and snapshot is not None:
         _restore_profile_from_snapshot(profile, snapshot)
+
+    if pre_decay_events:
+        return ActionResult(
+            ok=result.ok,
+            code=result.code,
+            message=result.message,
+            events=(*pre_decay_events, *result.events),
+            data=dict(result.data),
+        )
 
     return result
 

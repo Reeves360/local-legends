@@ -275,10 +275,32 @@ def _award_quest_reward(
 
     active = get_active_character(profile)
     if active is None:
+        conscious = [c for c in profile.characters if c.hp > balance.HP_FAINTED_THRESHOLD]
+        if conscious:
+            hint = (
+                f"Switch to a conscious party member (`{balance.COMMAND_NAMESPACE} switch {conscious[0].id}`) "
+                "or revive your fainted hero first."
+            )
+        else:
+            hint = (
+                f"Revive a hero with `{balance.COMMAND_NAMESPACE} heal` or interact with your "
+                "local LLM to restore the party to 100% HP."
+            )
         return ActionResult(
             ok=False,
             code="NO_ACTIVE_CHARACTER",
-            message="Cannot award XP without an active character.",
+            message=f"Cannot award XP without a conscious active character. {hint}",
+        )
+
+    if active.hp <= balance.HP_FAINTED_THRESHOLD:
+        return ActionResult(
+            ok=False,
+            code="CHARACTER_FAINTED",
+            message=(
+                f"{active.name} has fainted (0/{balance.MAX_CHARACTER_HP} HP) and cannot earn XP. "
+                f"Switch to a conscious party member or revive them with `{balance.COMMAND_NAMESPACE} heal {active.id}`."
+            ),
+            data={"character_id": active.id, "character_name": active.name, "hp": active.hp},
         )
 
     # All validation passed — compute deterministic deltas before committing.

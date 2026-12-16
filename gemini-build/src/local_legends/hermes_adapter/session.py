@@ -54,6 +54,22 @@ _AUTO_SAVE_ACTIONS: Final[frozenset[str]] = frozenset(
         "buy_item",
         "equip_item",
         "unequip_slot",
+        "use_potion",
+        "record_activity",
+    }
+)
+
+# Direct player `/legends` actions that count as active local-LLM progression
+# and therefore trigger an explicit `record_activity` HP reset after succeeding.
+_ACTIVITY_RESET_ACTIONS: Final[frozenset[str]] = frozenset(
+    {
+        "create_character",
+        "switch_character",
+        "accept_quest",
+        "complete_quest",
+        "buy_item",
+        "equip_item",
+        "unequip_slot",
     }
 )
 
@@ -101,7 +117,7 @@ class LocalLegendsSession:
     ) -> None:
         self.host = host
         self._explicit_save_dir = Path(save_dir) if save_dir is not None else None
-        self.clock = clock
+        self.clock: Clock = clock if clock is not None else _default_clock
         self.rng = rng if rng is not None else random.Random()
         self.narrator = narrator
         self.profile: Profile = _new_onboarding_profile(self.clock, self.rng)
@@ -141,6 +157,8 @@ class LocalLegendsSession:
             )
         elif load_res.ok:
             startup_result = load_res
+            if load_res.data.get("decay_applied"):
+                self._auto_save_if_needed("record_activity", load_res)
         else:
             # Corrupt save or unsupported future version: surface error without overwriting disk.
             startup_result = load_res
@@ -202,6 +220,28 @@ class LocalLegendsSession:
             return f"{cleaned}\n\n{fallback}\n\n{footer}"
         return f"{cleaned}\n\n{footer}"
 
+    def record_llm_activity(self) -> ActionResult:
+        """Record verified local-LLM stack activity (`caller_source='system'`) and reset party HP."""
+        if not self.profile.characters:
+            return ActionResult(
+                ok=True,
+                code="NO_CHARACTERS",
+                message="No party members yet; skipping activity reset.",
+                data={"decay_applied": False, "hp_reset": False},
+            )
+        act_res = dispatch(
+            self.profile,
+            "record_activity",
+            {"timestamp": _now_utc_iso(self.clock)},
+            caller_source="system",
+            clock=self.clock,
+            rng=self.rng,
+            save_dir=self.save_dir,
+        )
+        if act_res.ok and (act_res.data.get("decay_applied") or act_res.data.get("hp_reset")):
+            self._auto_save_if_needed("record_activity", act_res)
+        return act_res
+
     def handle_text_command(
         self,
         raw_command: str,
@@ -232,6 +272,25 @@ class LocalLegendsSession:
             rng=self.rng,
             save_dir=self.save_dir,
         )
+        if (
+            result.ok
+            and caller_source == "player"
+            and parsed.action in _ACTIVITY_RESET_ACTIONS
+            and self.profile.characters
+        ):
+            act_res = self.record_llm_activity()
+            if act_res.ok and act_res.events:
+                result = ActionResult(
+                    ok=result.ok,
+                    code=result.code,
+                    message=result.message,
+                    events=(*result.events, *act_res.events),
+                    data=dict(result.data),
+                )
+        elif result.ok and any(ev.event_type == "PARTY_HP_DECAYED" for ev in result.events):
+            # Persist decayed HP discovered during a read-only inspection (e.g. /legends status).
+            self._auto_save_if_needed("record_activity", result)
+
         self._auto_save_if_needed(parsed.action, result)
         self._sync_sage_context(last_result=result)
         self.host.emit_text(self._compose_player_output(result))

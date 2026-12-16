@@ -230,6 +230,18 @@ def switch_active_character(
             data={"valid_character_ids": [char.id for char in profile.characters]},
         )
 
+    if target.hp <= balance.HP_FAINTED_THRESHOLD:
+        return ActionResult(
+            ok=False,
+            code="CHARACTER_FAINTED",
+            message=(
+                f"{target.name} has fainted (0/{balance.MAX_CHARACTER_HP} HP) and cannot be "
+                f"set as active. Revive them with `{balance.COMMAND_NAMESPACE} heal {target.id}` "
+                "or interact with your local LLM to restore the party to 100% HP."
+            ),
+            data={"character_id": target.id, "character_name": target.name, "hp": target.hp},
+        )
+
     if profile.active_character_id == target.id:
         return ActionResult(
             ok=True,

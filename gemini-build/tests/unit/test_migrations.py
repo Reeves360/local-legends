@@ -31,26 +31,85 @@ def _clock() -> datetime:
     return T0_DT
 
 
-def _make_v1_profile(save_dir: Path) -> tuple[Profile, bytes]:
-    prof = Profile(profile_id="prof_mig", created_at=T0_ISO, updated_at=T0_ISO)
-    c1 = build_character(
-        created_at=T0_ISO,
-        character_id="c1",
-        name="Lyra",
-        character_class="artificer",
-        ancestry="elf",
-        rng=random.Random(1),
-    )
-    assert add_character(prof, c1).ok is True
-    prof.gold = 900
-    assert save_profile(prof, save_dir=save_dir).ok is True
-    raw_bytes = (save_dir / PROFILE_FILENAME).read_bytes()
-    return prof, raw_bytes
+def _make_v1_profile_json(save_dir: Path) -> bytes:
+    """Write a genuine v1 schema save file (no character.hp, no profile.last_activity)."""
+    save_dir.mkdir(parents=True, exist_ok=True)
+    v1_dict: dict[str, Any] = {
+        "schema_version": 1,
+        "profile_id": "prof_mig",
+        "created_at": T0_ISO,
+        "updated_at": T0_ISO,
+        "active_character_id": "c1",
+        "gold": 900,
+        "lifetime_xp": 0,
+        "unlocked_slots": 1,
+        "characters": [
+            {
+                "id": "c1",
+                "name": "Lyra",
+                "class": "artificer",
+                "gender": None,
+                "ancestry": "elf",
+                "appearance": {
+                    "height": None,
+                    "build": None,
+                    "skin": None,
+                    "hair": None,
+                    "eyes": None,
+                    "makeup": None,
+                    "facial_hair": None,
+                },
+                "xp": 0,
+                "level": 1,
+                "equipped": {
+                    "weapon": None,
+                    "trinket": None,
+                    "cloak": None,
+                    "title": None,
+                },
+                "created_at": T0_ISO,
+            }
+        ],
+        "inventory": [],
+        "active_quests": [],
+        "completed_quests": {},
+        "bounty_completions": [],
+        "preferences": {"concise_mode": False},
+    }
+    raw_bytes = (json.dumps(v1_dict, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    (save_dir / PROFILE_FILENAME).write_bytes(raw_bytes)
+    return raw_bytes
 
 
-def test_default_production_registry_does_not_invent_real_v2_schema() -> None:
-    assert balance.CURRENT_SCHEMA_VERSION == 1
-    assert DEFAULT_MIGRATION_REGISTRY.has_step(1) is False
+def _make_v1_profile(save_dir: Path) -> tuple[None, bytes]:
+    return None, _make_v1_profile_json(save_dir)
+
+
+def test_default_production_registry_registers_v1_to_v2_hp_migration() -> None:
+    assert balance.CURRENT_SCHEMA_VERSION == 2
+    assert DEFAULT_MIGRATION_REGISTRY.has_step(1) is True
+
+
+def test_real_v1_to_v2_migration_preserves_save_full_hp_and_zero_retroactive_decay(
+    tmp_path: Path,
+) -> None:
+    """Existing v1 save (even 30 days old) migrates to v2 with 100 HP and last_activity=migration time."""
+    save_dir = tmp_path / "real_v1_rowan"
+    original_bytes = _make_v1_profile_json(save_dir)
+
+    migration_time = datetime(2027, 1, 15, 12, 0, 0, tzinfo=timezone.utc)
+    res = load_profile(save_dir=save_dir, clock=lambda: migration_time)
+    assert res.ok is True
+    assert res.code == "MIGRATED_AND_LOADED"
+    assert res.migrated_from == 1
+    assert res.profile is not None
+    assert res.profile.schema_version == 2
+    assert res.profile.gold == 900
+    assert res.profile.characters[0].name == "Lyra"
+    assert res.profile.characters[0].hp == balance.MAX_CHARACTER_HP
+    assert res.profile.last_activity == "2027-01-15T12:00:00Z"
+    assert res.backup_path is not None
+    assert res.backup_path.read_bytes() == original_bytes
 
 
 def test_synthetic_v1_to_v2_migration_creates_backup_and_persists(tmp_path: Path) -> None:
@@ -60,7 +119,10 @@ def test_synthetic_v1_to_v2_migration_creates_backup_and_persists(tmp_path: Path
     registry = MigrationRegistry()
 
     def migrate_v1_to_v2(data: dict[str, Any]) -> dict[str, Any]:
-        # Synthetic pure step: toggle concise_mode and bump schema_version to 2.
+        # Synthetic pure step: add v2 fields, toggle concise_mode, and bump schema_version to 2.
+        for char in data.get("characters", []):
+            char["hp"] = balance.MAX_CHARACTER_HP
+        data["last_activity"] = T0_ISO
         data["preferences"]["concise_mode"] = True
         data["schema_version"] = 2
         return data
@@ -109,6 +171,9 @@ def test_synthetic_multi_hop_v1_to_v2_to_v3_migration_runs_sequentially(tmp_path
 
     def step_1_to_2(data: dict[str, Any]) -> dict[str, Any]:
         call_log.append("1->2")
+        for char in data.get("characters", []):
+            char["hp"] = balance.MAX_CHARACTER_HP
+        data["last_activity"] = T0_ISO
         data["preferences"]["concise_mode"] = True
         data["schema_version"] = 2
         return data
@@ -202,9 +267,9 @@ def test_migration_failure_and_post_validation_failure_roll_back_cleanly(tmp_pat
 
 def test_future_schema_version_rejected_without_modifying_file(tmp_path: Path) -> None:
     save_dir = tmp_path / "future_ver"
-    prof, _ = _make_v1_profile(save_dir)
+    _, raw_v1 = _make_v1_profile(save_dir)
 
-    future_dict = prof.to_dict()
+    future_dict = json.loads(raw_v1.decode("utf-8"))
     future_dict["schema_version"] = 99
     future_bytes = (json.dumps(future_dict, indent=2) + "\n").encode("utf-8")
     (save_dir / PROFILE_FILENAME).write_bytes(future_bytes)

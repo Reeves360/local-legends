@@ -73,7 +73,7 @@ def _property_schema(action: str, key: str) -> dict[str, Any]:
     if key == "slot":
         return {
             "type": "string",
-            "enum": list(balance.EQUIPMENT_SLOTS),
+            "enum": list(balance.SHOP_SLOTS),
             "description": "Optional slot filter; omit to list all Quartermaster shop items.",
         }
     if key == "name":

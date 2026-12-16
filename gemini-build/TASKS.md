@@ -134,10 +134,20 @@
   - Document `H-02`–`H-10` in a copy-paste-ready checklist with zero guessed answers.
   - **Done when:** All unit, integration, simulated plugin-update, and thin-adapter boundary tests pass cleanly against `FakeHermesHost`.
 
-### Phase B — Real Hermes Manifest & Host Wiring *(Blocked on `HERMES_API_QUESTIONS.md` Answers for `H-02`–`H-10`)*
-- **Task 9B.1 — Real Hermes Plugin Manifest, Entry Point & Host Implementation**
-  - Implement real Hermes manifest, plugin entry point, command interception, tool registration, prompt injection, persistent data-dir wiring, and `H-08` player-origin enforcement using the verified answers from `HERMES_API_QUESTIONS.md`.
-  - **Done when:** Manual smoke test succeeds inside the real Hermes installation on the target PC.
+### Phase A.5 — Hermes API Research (`HERMES_API_ANSWERS.md`) *(Complete — Verified)*
+- **Task 9A.5 — Ground-Truth Verification of `H-02`–`H-10` Against Local Hermes `1.0.2` Source**
+  - Inspected local Hermes `1.0.2` source (`%LOCALAPPDATA%\hermes\hermes-agent`, commit `750c82d8c6ea29fe0d431cd71d4baef86692eb64`, Python 3.14 / `requires-python >=3.11,<3.15`) and cross-checked official Nous Research docs (`https://hermes-agent.nousresearch.com/docs`).
+  - Answered all 9 open questions (`H-02`–`H-10`) with exact file:line citations and copied source snippets in `HERMES_API_ANSWERS.md` (**9 ANSWERED, 0 UNVERIFIED**), including confirming `H-08` (architectural separation between pre-LLM `/legends` `ctx.register_command` and LLM `ctx.register_tool`, with `ctx.inject_message` setting `allow_gateway_control=False`), `H-05` (`plugin_data_dir("local-legends")`), `H-06` (`register_system_prompt_section` + `pre_llm_call`), and `H-10` (`transform_llm_output(..., hold_stream=True)`).
+
+### Phase B — Real Hermes Manifest, Host Wiring & Real-Profile Live Smoke Test *(Complete — Verified)*
+- **Task 9B.1 — Real Hermes `1.0.2` Plugin Manifest, Entry Point & Host Wiring (`plugin.yaml`, `__init__.py`, `hermes_adapter/plugin.py`, `pyproject.toml`)**
+  - Added `plugin.yaml` (`manifest_version: 2`, `name: local-legends`, `kind: standalone`, `version: "0.2.0"`, `license: MIT`, `requires_hermes: ">=1.0.0"`, exact 9 `provides_tools`, exact 2 `provides_hooks`), root `__init__.py::register(ctx)`, `src/local_legends/hermes_adapter/plugin.py`, and `pyproject.toml` `[project.entry-points."hermes_agent.plugins"]`.
+  - Wired `ctx.register_command("legends", ...)` (`DIRECT_PLAYER`, never prints, exception-safe), `ctx.register_tool(...)` for exact 9 `LLM_TOOL_SPECS` (`toolset="local_legends"`, JSON string responses, `LLM_TOOL_CALL`, zero authority/persistence tools), uncached per-operation `plugin_data_dir("local-legends")` with `LOCAL_LEGENDS_SAVE_DIR` override, `ctx.register_system_prompt_section("local-legends.sage-persona", ..., max_chars=2000)`, `pre_llm_call`, `transform_llm_output(..., hold_stream=True)` (never raises, returns `None` on non-game turns), and `ctx.on_unload`.
+  - Verified with fake-ctx tests (`tests/adapter/test_hermes_plugin_wiring.py`), full `pytest` suite (`258 passed`), `hermes plugins validate` (`exit 0`, `security scan — safe`, `plugins.isolation: host` compatible), and `hermes plugins doctor --ci` (`exit 0`, `9 tool(s), 2 hook(s)`).
+- **Task 9B.2 — MIT License Sync & Real-Profile Enable + Live Smoke Test (`LICENSE`, `SMOKE_TEST.md`)**
+  - Added root `LICENSE` (`MIT`, `Copyright (c) 2026 Steven Reeves`), synced `pyproject.toml`, `README.md`, `DECISIONS.md`, and closed `ACCEPTANCE.md` `GAP-06`.
+  - Backed up `%LOCALAPPDATA%\hermes\config.yaml` (active Windows `HERMES_HOME` per `hermes_constants.py:76-80`), installed into `%LOCALAPPDATA%\hermes\plugins\local-legends\`, ran `validate`, `doctor --ci`, and `hermes plugins enable local-legends`, and passed all 8 live smoke steps `a`–`h` (`SMOKE_TEST.md`), including geared `[Engine]` footer with unboosted gold, negative LLM authority test (`profile.json` untouched), non-game chat pass-through, Sage persona + live snapshot, and persistence across `hermes gateway restart`.
+  - Fixed and live-verified `transform_llm_output` footer correlation (`hermes_adapter/plugin.py`): correlated tool outcomes primarily on `session_id` (matching Hermes `tools/calls.py:316-324`, `tools/registry.py:1028-1035`, `agent/turn_finalizer.py:562-563`, and `agent/turn_context.py:980-992`), with single-use consumption, `pre_llm_call` stale clearing, `turn_id` mismatch guard, TTL expiry, and fail-open error handling; added regression test (`259 passed`) and verified live tool-turn footer + same-session non-game zero-leak (`SMOKE_TEST.md`, `ACCEPTANCE.md` `GAP-01` resolved).
 
 ---
 
@@ -165,9 +175,22 @@
   - Added `--reasoning-effort`, `--max-tokens`, `retries_used` + `usage`/`reasoning_chars` telemetry, clean `isolated_save` reset on re-runs, clarified `shop_browse` prompt, and added regression tests (zero game-rule or zero-trust weakening).
   - Live Run #2 (`qwen3:8b`, `--reasoning-effort none --max-tokens 512 --timeout 180`): **`Scenario completed: YES`**, 4/4 tool calls succeeded, 0 failed, 0 malformed, 0 retries (`playtest-runs/qwen3-8b/transcript.jsonl`).
 
-### Phase D — Second Model Family Playtest (`gemma4:e4b`) *(Implemented — Awaiting Approval)*
+### Phase D — Second Model Family Playtest (`gemma4:e4b`) *(Complete — Verified)*
 - **Task 10D.1 — Non-Qwen Family Verification (`gemma4:e4b`, 7.5B Q4_K_M on Ollama `0.40.21`)**
   - Live Run #1 revealed a tool-schema clarity gap (`list_shop`, `list_quests`, and `sheet` did not document that optional filter fields can be omitted with `{}`), causing `gemma4:e4b` to ask the player for a `slot` instead of calling `local_legends_list_shop({})`. Fixed in `hermes_adapter/tools.py` with regression test `test_optional_filter_tool_schemas_explicitly_document_omit_behavior`.
   - Live Run #2 verified `local_legends_list_shop({})` immediately (`24 Quartermaster item(s)`) and revealed a harness bug: `scripts/playtest_local_model.py` rebuilt `build_sage_context(session.profile)` instead of forwarding `host.latest_system_prompt`, stripping `[LAST ENGINE RESULT] OK (QUEST_COMPLETED)` after the player's direct `verify` command. Fixed in `scripts/playtest_local_model.py` with regression test in `tests/qa/test_playtest_harness.py`.
   - Live Run #3 (`gemma4:e4b`, GPU-resident, identical settings to Phase C): **`Scenario completed: YES`**, 6 turns (`1` retry used after `gemma4:e4b` self-corrected an `EXTRA_FIELDS_NOT_ALLOWED` extra key using the concise engine hint), `4 succeeded / 1 failed`, `637.89 ms` avg latency (`playtest-runs/gemma4-e4b/transcript.jsonl`).
-  - **Remaining unverified items:** Other model families/sizes (3B–4B, Llama/Mistral), LM Studio / `llama-server` live runs, real Hermes wiring (Milestone 9 Phase B pending `H-02`–`H-10`).
+  - **Remaining unverified items:** Other model families/sizes (3B–4B, Llama/Mistral), LM Studio / `llama-server` live runs, live `hermes plugins update` test, and provisional playtest balance retuning.
+
+---
+
+## Milestone 11: HP Decay System, Recovery Potions & Schema v2 Migration *(Complete — Verified)*
+- **Task 11.1 — Pure Clock-Injected HP Engine & Schema v2 Migration (`engine/health.py`, `engine/balance.py`, `engine/models.py`, `storage/migrations.py`, `storage/save_store.py`)**
+  - Added provisional HP/potion constants in `engine/balance.py` (`MAX_CHARACTER_HP = 100`, `HP_DECAY_INTERVAL_HOURS = 24`, `HP_DECAY_PCT_PER_INTERVAL = 10`, `HP_TIRED_THRESHOLD_PCT = 40`, `POTION_HEAL_PCT = 40`, `POTION_PRICE = 150`) and bumped `CURRENT_SCHEMA_VERSION = 2`.
+  - Built pure `engine/health.py` (AST-verified zero wall-clock reads): `-10%` per full 24h across the whole party (including benched), tired (`<=40%`) & fainted (`0 HP`) states, fainted guard on `switch_active_character` and `_award_quest_reward`, and system-only `record_activity` resetting the entire party to 100% HP.
+  - Registered `migrate_v1_to_v2` on `DEFAULT_MIGRATION_REGISTRY` initializing existing characters to full HP and `last_activity = migration_timestamp` (zero retroactive decay on existing saves).
+- **Task 11.2 — Recovery Potion, Renderer HP Bars, Snapshot & Adapter Activity Wiring (`engine/items.py`, `engine/shop.py`, `engine/dispatcher.py`, `engine/commands.py`, `sage/{renderer,prompt}.py`, `hermes_adapter/{session,plugin}.py`)**
+  - Added stackable consumable `item_recovery_potion` (`+40%` max HP, capped at max, player-caller only via `/legends heal [character_id]`), zero new LLM tools (exact 9 tools preserved).
+  - Rendered HP bars and `[TIRED]`/`[FAINTED]` markers in `status`, `sheet`, `party`, and Sage snapshot (within `1,200`-char budget), plus `[Engine]` decay and activity-reset footers.
+  - Wired `pre_llm_call` and active `/legends` commands in the adapter to dispatch `record_activity` with `caller_source="system"`.
+  - Verified with `tests/unit/test_hp_decay.py` (`275` total tests green), real-profile reinstall, `hermes plugins validate` + `doctor --ci`, and live `/legends status` verifying Rowan's v1 save migrated cleanly to v2 with `100/100 HP`.

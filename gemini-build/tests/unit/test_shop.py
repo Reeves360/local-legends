@@ -64,26 +64,35 @@ def _mark_quest_done(profile: Profile, quest_id: str) -> None:
 
 
 def test_item_catalog_integrity_slot_counts_price_range_and_prereqs() -> None:
-    assert len(ITEM_CATALOG) >= 24
-    assert len(ITEM_CATALOG) == 24
+    gear_items = [item for item in ITEM_CATALOG if not item.consumable]
+    consumables = [item for item in ITEM_CATALOG if item.consumable]
+    assert len(gear_items) == 24
+    assert len(consumables) == 1
+    assert len(ITEM_CATALOG) == 25
     ids = [item.id for item in ITEM_CATALOG]
     assert len(ids) == len(set(ids))
     assert len(ITEM_REGISTRY) == len(ITEM_CATALOG)
 
-    slot_counts = Counter(item.slot for item in ITEM_CATALOG)
+    slot_counts = Counter(item.slot for item in gear_items)
     assert set(slot_counts.keys()) == set(balance.EQUIPMENT_SLOTS)
     for slot in balance.EQUIPMENT_SLOTS:
         assert slot_counts[slot] >= 6
 
-    prices = [item.price for item in ITEM_CATALOG]
+    prices = [item.price for item in gear_items]
     assert min(prices) <= 300
     assert max(prices) > 15_000
 
-    # SPEC.md §8.2 referenced items are present.
+    # SPEC.md §8.2 referenced items and Recovery Potion are present.
     assert get_item("item_rusty_compiler_staff") is not None
     assert get_item("title_first_spark") is not None
+    potion = get_item(balance.POTION_ITEM_ID)
+    assert potion is not None
+    assert potion.consumable is True
+    assert potion.unique is False
+    assert potion.price == balance.POTION_PRICE
+    assert potion.xp_bonus_pct == 0
 
-    for item in ITEM_CATALOG:
+    for item in gear_items:
         assert item.slot in balance.EQUIPMENT_SLOTS
         assert item.rarity in balance.ALLOWED_ITEM_RARITIES
         assert item.price == balance.ITEM_RARITY_PRICES[item.rarity]
@@ -94,8 +103,8 @@ def test_item_catalog_integrity_slot_counts_price_range_and_prereqs() -> None:
         for qid in item.required_quests:
             assert qid in QUEST_REGISTRY, f"Item {item.id!r} references unknown quest {qid!r}"
 
-    # Verify exact economy totals.
-    assert sum(item.price for item in ITEM_CATALOG) == 150_000
+    # Verify exact economy totals (24 gear items unchanged at 150,000g).
+    assert sum(item.price for item in gear_items) == 150_000
     assert sum(q.gold_reward for q in CORE_QUESTS) == 39_150
 
 
@@ -460,6 +469,6 @@ def test_full_profile_with_inventory_and_equipped_gear_json_round_trip() -> None
     reloaded = Profile.from_dict(json.loads(encoded))
 
     assert reloaded == prof
-    assert reloaded.schema_version == balance.CURRENT_SCHEMA_VERSION == 1
+    assert reloaded.schema_version == balance.CURRENT_SCHEMA_VERSION == 2
     assert equipped_xp_bonus_pct(reloaded, character_id="c1") == 2
     assert equipped_xp_bonus_pct(reloaded, character_id="c2") == 0

@@ -20,6 +20,7 @@ from typing import Final
 
 from local_legends.engine import balance
 from local_legends.engine.commands import COMMAND_SPECS
+from local_legends.engine.health import hp_pct, is_fainted, is_tired
 from local_legends.engine.items import get_item
 from local_legends.engine.models import ActionResult, Profile
 from local_legends.engine.party import (
@@ -51,6 +52,7 @@ _AUTHORITY_SUBCOMMANDS: Final[tuple[str, ...]] = (
     "buy",
     "equip",
     "unequip",
+    "heal",
 )
 
 
@@ -128,22 +130,39 @@ def build_state_snapshot(
     active = get_active_character(profile)
 
     if active is None:
+        if not profile.characters:
+            lines = [
+                "[LOCAL LEGENDS STATE]",
+                "Status: ONBOARDING (no adventurer created yet)",
+                f"Profile Lv: {p_level} | Party: 0/{slots} | Gold: {profile.gold}g",
+                f"Core Quests: {completed_core}/{total_core} | Daily Bounties Left: {bounties_left}/{balance.MAX_DAILY_BOUNTIES}",
+                f"Next Step: Help player create their first character via '{balance.COMMAND_NAMESPACE} create' (skip/randomize allowed).",
+            ]
+            return _clamp_snapshot("\n".join(lines), max_chars)
+        fainted_names = ", ".join(_truncate(c.name, 16) for c in profile.characters if is_fainted(c))
         lines = [
             "[LOCAL LEGENDS STATE]",
-            "Status: ONBOARDING (no adventurer created yet)",
-            f"Profile Lv: {p_level} | Party: 0/{slots} | Gold: {profile.gold}g",
-            f"Core Quests: {completed_core}/{total_core} | Daily Bounties Left: {bounties_left}/{balance.MAX_DAILY_BOUNTIES}",
-            f"Next Step: Help player create their first character via '{balance.COMMAND_NAMESPACE} create' (skip/randomize allowed).",
+            "Active: NONE (active hero FAINTED at 0% HP)",
+            f"Fainted: {fainted_names or 'none'}",
+            f"Profile Lv: {p_level} | Slots: {len(profile.characters)}/{slots} | Gold: {profile.gold}g",
+            f"Progress: {completed_core}/{total_core} core quests | Daily Bounties Left: {bounties_left}/{balance.MAX_DAILY_BOUNTIES}",
+            f"Next Step: Prompt player to switch (`{balance.COMMAND_NAMESPACE} switch <id>`) or revive (`{balance.COMMAND_NAMESPACE} heal <id>` or local LLM interaction).",
         ]
         return _clamp_snapshot("\n".join(lines), max_chars)
 
     progress = xp_progress_in_current_level(active.xp)
     bonus_pct = equipped_xp_bonus_pct(profile, character_id=active.id)
+    active_hp_pct = hp_pct(active)
+    hp_tag = " [TIRED]" if is_tired(active) else ""
+    fainted_members = [_truncate(c.name, 16) for c in profile.characters if is_fainted(c)]
 
     active_name = _truncate(active.name, 24)
     roster_name_cap = 16 if len(profile.characters) >= 4 else 20
     roster_items = [
-        f"{_truncate(c.name, roster_name_cap)}{'*' if c.id == active.id else ''}(Lv{c.level})"
+        (
+            f"{_truncate(c.name, roster_name_cap)}{'*' if c.id == active.id else ''}"
+            f"(Lv{c.level},{hp_pct(c)}%{'!' if is_fainted(c) else ''})"
+        )
         for c in profile.characters
     ]
 
@@ -171,7 +190,8 @@ def build_state_snapshot(
         "[LOCAL LEGENDS STATE]",
         (
             f"Active: {active_name} ({active.ancestry} {active.character_class}) "
-            f"Lv {progress.level} ({progress.xp_into_level}/{progress.xp_for_next} XP)"
+            f"Lv {progress.level} ({progress.xp_into_level}/{progress.xp_for_next} XP) | "
+            f"HP: {active_hp_pct}%{hp_tag}"
         ),
         (
             f"Profile Lv: {p_level} | Slots: {len(profile.characters)}/{slots} | "
@@ -186,6 +206,8 @@ def build_state_snapshot(
         f"Active Quests: {active_q_str}",
         f"Suggested Next: {next_str}",
     ]
+    if fainted_members:
+        lines.insert(4, f"Fainted: {', '.join(fainted_members)}")
     return _clamp_snapshot("\n".join(lines), max_chars)
 
 
@@ -216,10 +238,10 @@ def build_sage_system_prompt(*, concise_mode: bool = False) -> str:
         ),
         (
             "STRICT NON-AUTHORITY RULES:\n"
-            "- Deterministic engine code owns all XP, gold, levels, inventory, gear, quests, and saves.\n"
-            "- NEVER invent, estimate, or override XP, gold, levels, prices, or quest completions.\n"
+            "- Deterministic engine code owns all XP, gold, HP, levels, inventory, gear, quests, and saves.\n"
+            "- NEVER invent, estimate, or override XP, gold, HP, levels, prices, or quest completions.\n"
             "- Quote numbers ONLY from the [LOCAL LEGENDS STATE] snapshot and [Engine] footer.\n"
-            "- NEVER claim a quest was completed, an item was bought/equipped, or a character leveled "
+            "- NEVER claim a quest was completed, an item was bought/equipped, or a character leveled/healed "
             "unless the engine result explicitly confirms it."
         ),
         (

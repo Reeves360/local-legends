@@ -23,7 +23,7 @@ STARTING_CHARACTER_LEVEL: Final[int] = 1
 STARTING_CHARACTER_XP: Final[int] = 0
 STARTING_UNLOCKED_SLOTS: Final[int] = 1
 
-CURRENT_SCHEMA_VERSION: Final[int] = 1
+CURRENT_SCHEMA_VERSION: Final[int] = 2
 
 # Exact 11 settled V1 ancestries.
 ALLOWED_ANCESTRIES: Final[tuple[str, ...]] = (
@@ -58,6 +58,9 @@ EQUIPMENT_SLOTS: Final[tuple[str, ...]] = (
     "title",
 )
 
+CONSUMABLE_SLOT: Final[str] = "consumable"
+SHOP_SLOTS: Final[tuple[str, ...]] = (*EQUIPMENT_SLOTS, CONSUMABLE_SLOT)
+
 ALLOWED_VERIFICATION_MODES: Final[tuple[str, ...]] = (
     "automated_probe",
     "structured_evidence",
@@ -90,6 +93,10 @@ FORBIDDEN_LLM_FIELDS: Final[frozenset[str]] = frozenset(
         "completed_quests",
         "bypass_verification",
         "force",
+        "hp",
+        "max_hp",
+        "heal_amount",
+        "last_activity",
     }
 )
 
@@ -158,6 +165,17 @@ ITEM_RARITY_XP_BONUS_PCT: Final[Mapping[str, int]] = MappingProxyType(
 
 MAX_EQUIPPED_XP_BONUS_PCT: Final[int] = 25
 
+# Provisional HP Decay & Recovery Potion constants (tunable after playtesting).
+MAX_CHARACTER_HP: Final[int] = 100
+HP_DECAY_INTERVAL_HOURS: Final[int] = 24
+HP_DECAY_PCT_PER_INTERVAL: Final[int] = 10
+HP_TIRED_THRESHOLD_PCT: Final[int] = 40
+HP_FAINTED_THRESHOLD: Final[int] = 0
+POTION_ITEM_ID: Final[str] = "item_recovery_potion"
+POTION_HEAL_PCT: Final[int] = 40
+POTION_PRICE: Final[int] = 150
+POTION_MAX_STACK: Final[int] = 99
+
 # Namespaced command prefix until Hermes command routing (H-03) is verified.
 COMMAND_NAMESPACE: Final[str] = "/legends"
 
@@ -193,12 +211,18 @@ __all__ = [
     "APPEARANCE_FIELDS",
     "APPEARANCE_MAX_LENGTHS",
     "COMMAND_NAMESPACE",
+    "CONSUMABLE_SLOT",
     "CURRENT_SCHEMA_VERSION",
     "EQUIPMENT_SLOTS",
     "FORBIDDEN_LLM_FIELDS",
     "GOLD_PER_XP",
+    "HP_DECAY_INTERVAL_HOURS",
+    "HP_DECAY_PCT_PER_INTERVAL",
+    "HP_FAINTED_THRESHOLD",
+    "HP_TIRED_THRESHOLD_PCT",
     "ITEM_RARITY_PRICES",
     "ITEM_RARITY_XP_BONUS_PCT",
+    "MAX_CHARACTER_HP",
     "MAX_COMMAND_LENGTH",
     "MAX_DAILY_BOUNTIES",
     "MAX_EQUIPPED_XP_BONUS_PCT",
@@ -209,7 +233,12 @@ __all__ = [
     "MIN_NAME_LENGTH",
     "PARTY_UNLOCK_INTERVAL",
     "PARTY_UNLOCK_THRESHOLDS",
+    "POTION_HEAL_PCT",
+    "POTION_ITEM_ID",
+    "POTION_MAX_STACK",
+    "POTION_PRICE",
     "QUEST_TIER_XP",
+    "SHOP_SLOTS",
     "STARTING_CHARACTER_LEVEL",
     "STARTING_CHARACTER_XP",
     "STARTING_UNLOCKED_SLOTS",

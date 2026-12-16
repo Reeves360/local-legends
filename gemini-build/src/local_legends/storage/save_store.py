@@ -83,11 +83,19 @@ def _default_clock() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _timestamp_slug(clock: Clock | None) -> str:
+def _utc_now(clock: Clock | None) -> datetime:
     now = (clock or _default_clock)()
     if not isinstance(now, datetime) or now.tzinfo is None:
         raise ValueError("clock must return a timezone-aware datetime.")
-    return now.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return now.astimezone(timezone.utc)
+
+
+def _timestamp_slug(clock: Clock | None) -> str:
+    return _utc_now(clock).strftime("%Y%m%dT%H%M%SZ")
+
+
+def _timestamp_iso(clock: Clock | None) -> str:
+    return _utc_now(clock).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
 def resolve_save_dir(
@@ -424,7 +432,9 @@ def _migrate_and_load(
 ) -> LoadResult:
     """Create timestamped pre-migration backup, migrate, validate, save, or roll back."""
     try:
-        ts_slug = _timestamp_slug(clock)
+        now_utc = _utc_now(clock)
+        ts_slug = now_utc.strftime("%Y%m%dT%H%M%SZ")
+        migration_iso = now_utc.replace(microsecond=0).isoformat().replace("+00:00", "Z")
     except ValueError as exc:
         return LoadResult(
             ok=False,
@@ -447,7 +457,11 @@ def _migrate_and_load(
         )
 
     try:
-        outcome = migration_registry.migrate(raw_data, target_version=target_version)
+        outcome = migration_registry.migrate(
+            raw_data,
+            target_version=target_version,
+            migration_timestamp=migration_iso,
+        )
         reconciled_data, reconciliations = _reconcile_derived_fields(outcome.data)
         profile = Profile.from_dict(reconciled_data)
         migrated_bytes = _serialize_deterministic_json(profile.to_dict())
@@ -490,6 +504,7 @@ def recover_from_backup(
     env: Mapping[str, str] | None = None,
     migration_registry: MigrationRegistry = DEFAULT_MIGRATION_REGISTRY,
     target_version: int = balance.CURRENT_SCHEMA_VERSION,
+    clock: Clock | None = None,
 ) -> LoadResult:
     """Explicitly restore `profile.json` from `profile.json.bak`.
 
@@ -550,7 +565,11 @@ def recover_from_backup(
             )
         migrated_from: int | None = None
         if stored_version < target_version:
-            outcome = migration_registry.migrate(raw_data, target_version=target_version)
+            outcome = migration_registry.migrate(
+                raw_data,
+                target_version=target_version,
+                migration_timestamp=_timestamp_iso(clock),
+            )
             data_to_validate = outcome.data
             migrated_from = stored_version
         else:

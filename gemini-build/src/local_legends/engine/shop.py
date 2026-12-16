@@ -67,8 +67,12 @@ def _find_equipped_holder(profile: Profile, item_id: str) -> Character | None:
     return None
 
 
+def _owned_quantity(profile: Profile, item_id: str) -> int:
+    return sum(entry.quantity for entry in profile.inventory if entry.item_id == item_id)
+
+
 def _is_owned(profile: Profile, item_id: str) -> bool:
-    return any(entry.item_id == item_id and entry.quantity >= 1 for entry in profile.inventory)
+    return _owned_quantity(profile, item_id) >= 1
 
 
 def _missing_item_prerequisites(profile: Profile, item: ItemDefinition) -> list[str]:
@@ -138,9 +142,9 @@ def list_shop(profile: Profile, *, slot: str | None = None) -> list[ShopListing]
             field="profile",
         )
     if slot is not None:
-        if not isinstance(slot, str) or slot not in balance.EQUIPMENT_SLOTS:
+        if not isinstance(slot, str) or slot not in balance.SHOP_SLOTS:
             raise ModelValidationError(
-                f"Invalid slot {slot!r}. Allowed: {', '.join(balance.EQUIPMENT_SLOTS)}.",
+                f"Invalid slot {slot!r}. Allowed: {', '.join(balance.SHOP_SLOTS)}.",
                 code="INVALID_SLOT",
                 field="slot",
             )
@@ -150,13 +154,15 @@ def list_shop(profile: Profile, *, slot: str | None = None) -> list[ShopListing]
     for item in ITEM_CATALOG:
         if slot is not None and item.slot != slot:
             continue
-        owned = _is_owned(profile, item.id)
-        holder = _find_equipped_holder(profile, item.id)
+        owned_qty = _owned_quantity(profile, item.id)
+        owned = owned_qty >= 1
+        holder = None if item.consumable else _find_equipped_holder(profile, item.id)
         missing_prereqs = tuple(_missing_item_prerequisites(profile, item))
         level_met = current_pl >= item.min_profile_level
         affordable = profile.gold >= item.price
+        stack_ok = (not owned) if item.unique else (owned_qty < balance.POTION_MAX_STACK)
         can_buy = (
-            (not (item.unique and owned))
+            stack_ok
             and not missing_prereqs
             and level_met
             and affordable
@@ -246,6 +252,16 @@ def buy_item(
             message=f"Item {item.name!r} ({item.id}) is unique and already owned.",
         )
 
+    if not item.unique and _owned_quantity(profile, item.id) >= balance.POTION_MAX_STACK:
+        return ActionResult(
+            ok=False,
+            code="MAX_STACK_REACHED",
+            message=(
+                f"You already carry the maximum of {balance.POTION_MAX_STACK} "
+                f"{item.name}(s)."
+            ),
+        )
+
     missing_prereqs = _missing_item_prerequisites(profile, item)
     if missing_prereqs:
         return ActionResult(
@@ -291,9 +307,16 @@ def buy_item(
 
     # Commit purchase cleanly (gold deducted, inventory updated; XP & level untouched).
     profile.gold -= price
-    profile.inventory.append(
-        InventoryEntry(item_id=item.id, quantity=1, acquired_at=iso_now)
-    )
+    existing_entry = next((e for e in profile.inventory if e.item_id == item.id), None)
+    if existing_entry is not None and not item.unique:
+        existing_entry.quantity += 1
+        existing_entry.acquired_at = iso_now
+        new_quantity = existing_entry.quantity
+    else:
+        profile.inventory.append(
+            InventoryEntry(item_id=item.id, quantity=1, acquired_at=iso_now)
+        )
+        new_quantity = 1
     profile.updated_at = iso_now
 
     event = EngineEvent(
@@ -307,6 +330,8 @@ def buy_item(
             "price_paid": price,
             "xp_bonus_pct": item.xp_bonus_pct,
             "gold_remaining": profile.gold,
+            "quantity_owned": new_quantity,
+            "consumable": item.consumable,
         },
     )
     return ActionResult(
@@ -361,6 +386,16 @@ def equip_item(
             ok=False,
             code="UNKNOWN_ITEM_ID",
             message=f"Unknown item ID {item_id!r}.",
+        )
+
+    if item.consumable or item.slot not in balance.EQUIPMENT_SLOTS:
+        return ActionResult(
+            ok=False,
+            code="ITEM_NOT_EQUIPPABLE",
+            message=(
+                f"{item.name} is a consumable item and cannot be equipped. "
+                f"Use `{balance.COMMAND_NAMESPACE} heal` to drink a Recovery Potion."
+            ),
         )
 
     if not _is_owned(profile, item.id):
@@ -507,10 +542,161 @@ def unequip_slot(
     )
 
 
+def use_potion(
+    profile: Profile,
+    *,
+    item_id: str = balance.POTION_ITEM_ID,
+    character_id: str | None = None,
+    caller_source: str,
+    clock: Clock | None = None,
+) -> ActionResult:
+    """Use a Recovery Potion (+40% max HP, capped at max HP) on one party member.
+
+    Strictly requires `caller_source == "player"`. Can revive a fainted (0 HP)
+    character; if no active character is currently set and a fainted hero is
+    revived, that hero becomes the active character. Fails with zero mutation
+    if the player has no potion or the target is already at full HP.
+    """
+    if not isinstance(profile, Profile):
+        return ActionResult(
+            ok=False,
+            code="INVALID_PROFILE",
+            message="Expected a valid Profile instance.",
+        )
+
+    caller_err = _require_player_caller(caller_source, action="use_potion")
+    if caller_err is not None:
+        return caller_err
+
+    if not isinstance(item_id, str) or not item_id.strip():
+        return ActionResult(
+            ok=False,
+            code="UNKNOWN_ITEM_ID",
+            message="item_id must be a non-empty string.",
+        )
+
+    item = get_item(item_id)
+    if item is None:
+        return ActionResult(
+            ok=False,
+            code="UNKNOWN_ITEM_ID",
+            message=f"Unknown item ID {item_id!r}.",
+        )
+    if not item.consumable or item.id != balance.POTION_ITEM_ID:
+        return ActionResult(
+            ok=False,
+            code="ITEM_NOT_CONSUMABLE",
+            message=f"{item.name} ({item.id}) is not a healing potion.",
+        )
+
+    if not profile.characters:
+        return ActionResult(
+            ok=False,
+            code="EMPTY_PARTY",
+            message="Cannot use a potion when the party has no characters.",
+        )
+
+    target: Character | None
+    if character_id is not None:
+        target, err = _resolve_target_character(profile, character_id)
+        if err is not None:
+            return err
+    else:
+        target = get_active_character(profile)
+        if target is None:
+            if len(profile.characters) == 1:
+                target = profile.characters[0]
+            else:
+                return ActionResult(
+                    ok=False,
+                    code="CHARACTER_ID_REQUIRED",
+                    message=(
+                        "No active character is currently selected. Specify which party member "
+                        f"to heal: `{balance.COMMAND_NAMESPACE} heal <character_id>`."
+                    ),
+                    data={"valid_character_ids": [c.id for c in profile.characters]},
+                )
+    assert target is not None
+
+    inv_entry = next(
+        (e for e in profile.inventory if e.item_id == item.id and e.quantity >= 1),
+        None,
+    )
+    if inv_entry is None:
+        return ActionResult(
+            ok=False,
+            code="ITEM_NOT_OWNED",
+            message=(
+                f"You do not have any {item.name}s. "
+                f"Buy one first with `{balance.COMMAND_NAMESPACE} buy {item.id}` ({item.price}g)."
+            ),
+        )
+
+    if target.hp >= balance.MAX_CHARACTER_HP:
+        return ActionResult(
+            ok=False,
+            code="ALREADY_FULL_HP",
+            message=f"{target.name} is already at full HP ({target.hp}/{balance.MAX_CHARACTER_HP}).",
+            data={"character_id": target.id, "hp": target.hp, "max_hp": balance.MAX_CHARACTER_HP},
+        )
+
+    try:
+        iso_now = _now_utc_iso(clock)
+    except ValueError as exc:
+        return ActionResult(ok=False, code="INVALID_CLOCK", message=str(exc))
+
+    heal_cap = (balance.MAX_CHARACTER_HP * balance.POTION_HEAL_PCT) // 100
+    old_hp = target.hp
+    was_fainted = old_hp <= balance.HP_FAINTED_THRESHOLD
+    new_hp = min(balance.MAX_CHARACTER_HP, old_hp + heal_cap)
+    actual_heal = new_hp - old_hp
+
+    # Commit potion consumption and HP recovery.
+    inv_entry.quantity -= 1
+    remaining_potions = inv_entry.quantity
+    if inv_entry.quantity <= 0:
+        profile.inventory.remove(inv_entry)
+
+    target.hp = new_hp
+    if was_fainted and profile.active_character_id is None:
+        profile.active_character_id = target.id
+    profile.updated_at = iso_now
+
+    revive_note = " (revived!)" if was_fainted else ""
+    event = EngineEvent(
+        event_type="POTION_USED",
+        message=(
+            f"Used {item.name} on {target.name}: +{actual_heal} HP "
+            f"({old_hp}->{new_hp}/{balance.MAX_CHARACTER_HP} HP){revive_note}."
+        ),
+        data={
+            "item_id": item.id,
+            "item_name": item.name,
+            "character_id": target.id,
+            "character_name": target.name,
+            "old_hp": old_hp,
+            "new_hp": new_hp,
+            "max_hp": balance.MAX_CHARACTER_HP,
+            "heal_amount": actual_heal,
+            "revived": was_fainted,
+            "remaining_potions": remaining_potions,
+            "active_character_id": profile.active_character_id,
+        },
+    )
+    return ActionResult(
+        ok=True,
+        code="POTION_USED",
+        message=event.message,
+        events=(event,),
+        data=dict(event.data),
+    )
+
+
 __all__ = [
     "ShopListing",
     "buy_item",
     "equip_item",
     "list_shop",
     "unequip_slot",
+    "use_potion",
 ]

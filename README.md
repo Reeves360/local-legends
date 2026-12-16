@@ -15,9 +15,9 @@ This repository contains two independent implementations of the same design, bui
 | | [`gemini-build/`](gemini-build/) | `hermes-build/` |
 |---|---|---|
 | Builder | Google Gemini (Antigravity) | Hermes Agent with a local Qwen model |
-| Status | Milestones 0–10 complete; 252 tests passing | In progress |
+| Status | Milestones 0–10 + Hermes wiring complete; **live in Hermes**, smoke test a–h PASS (Dec 15, 2026), footer fix + HP decay; 275 tests passing | In progress (not yet in this repo) |
 | Live playtest | Verified with local `qwen3:8b` and `gemma4:e4b` via Ollama | Pending |
-| Playable today | Yes — standalone text CLI | Not yet |
+| Playable today | Yes — Hermes plugin (`/legends`) or standalone text CLI | Not yet |
 
 The Gemini build is the current reference implementation. The Hermes build will be added here once it reaches a verified milestone; whichever build proves stronger will become the mainline release.
 

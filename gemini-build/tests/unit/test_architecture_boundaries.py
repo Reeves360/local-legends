@@ -189,6 +189,7 @@ def test_engine_public_exports_never_expose_xp_award_helpers() -> None:
         character,
         commands,
         dispatcher,
+        health,
         items,
         models,
         party,
@@ -207,6 +208,7 @@ def test_engine_public_exports_never_expose_xp_award_helpers() -> None:
         models,
         character,
         party,
+        health,
         progression,
         quests_data,
         verifiers,
@@ -232,7 +234,7 @@ def test_engine_public_exports_never_expose_xp_award_helpers() -> None:
     # No public function in quests, verifiers, items, shop, validation, dispatcher, or commands
     # may accept price/gold/xp/level/effect.
     forbidden_params = ("xp", "xp_amount", "gold", "price", "level", "effect", "xp_bonus_pct")
-    for mod in (quests, verifiers, items, shop, validation, dispatcher, commands):
+    for mod in (health, quests, verifiers, items, shop, validation, dispatcher, commands):
         for name in mod.__all__:
             obj = getattr(mod, name)
             if callable(obj) and not isinstance(obj, type):
